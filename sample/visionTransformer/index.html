@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>ViT Attention Lab — WebGPU Compute</title>
+    <style>
+      :root {
+        --bg: #0c0f14;
+        --panel: #141923;
+        --border: #252c3b;
+        --text: #e6ebf5;
+        --muted: #8b95a8;
+        --accent: #38bdf8;
+        --accent-soft: rgba(56, 189, 248, 0.14);
+        --warn: #f59e0b;
+        --warn-soft: rgba(245, 158, 11, 0.14);
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      body {
+        display: flex;
+        justify-content: center;
+        padding: 24px 16px 40px;
+      }
+      .app {
+        width: 100%;
+        max-width: 960px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 12px;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+      }
+      header .subtitle {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(300px, 460px) 1fr;
+        gap: 18px;
+        align-items: start;
+      }
+      @media (max-width: 780px) {
+        .grid { grid-template-columns: 1fr; }
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .drop-zone {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 1 / 1;
+      }
+      canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        cursor: pointer;
+        background: #000;
+      }
+      .drop-overlay {
+        display: none;
+        position: absolute;
+        inset: 0;
+        background: rgba(56, 189, 248, 0.22);
+        border: 2px dashed var(--accent);
+        border-radius: 6px;
+        place-content: center center;
+        font-size: 16px;
+        font-weight: 600;
+        color: #fff;
+      }
+      .drop-zone.dragover .drop-overlay { display: flex; }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      button {
+        flex: 1;
+        min-width: 68px;
+        padding: 7px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: #1b2230;
+        color: var(--text);
+        cursor: pointer;
+        transition: border-color 0.12s, background 0.12s;
+      }
+      button:hover { border-color: #46536b; background: #232c3d; }
+      button.active {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: #bae6fd;
+      }
+      button.warn {
+        border-color: rgba(245, 158, 11, 0.45);
+        color: #fde68a;
+      }
+      button.warn:hover { background: var(--warn-soft); }
+      .section-label {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      .slider-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .slider-row label {
+        min-width: 58px;
+        font-size: 13px;
+        color: var(--text);
+      }
+      .slider-row input[type="range"] {
+        flex: 1;
+        accent-color: var(--accent);
+      }
+      .slider-row .value {
+        min-width: 36px;
+        text-align: right;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+      }
+      .results {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .prediction {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .prediction-header {
+        display: flex;
+        justify-content: space-between;
+        font-size: 13px;
+      }
+      .prediction .prob {
+        font-variant-numeric: tabular-nums;
+        color: var(--muted);
+      }
+      .bar-track {
+        height: 6px;
+        background: #0d1118;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .bar-fill {
+        height: 100%;
+        background: linear-gradient(90deg, #0284c7, #38bdf8);
+        border-radius: 999px;
+      }
+      .ablation {
+        padding: 9px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: #0f141d;
+        font-size: 12px;
+        color: var(--muted);
+        line-height: 1.4;
+      }
+      .ablation.active-drop {
+        border-color: rgba(245, 158, 11, 0.55);
+        background: var(--warn-soft);
+        color: #fef3c7;
+      }
+      .telemetry {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .metric {
+        background: #0f141d;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .metric .k {
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+      .metric .v {
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 500;
+        font-variant-numeric: tabular-nums;
+        word-break: break-word;
+      }
+      .status {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      footer {
+        border-top: 1px solid var(--border);
+        padding-top: 10px;
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      footer a { color: #7dd3fc; text-decoration: none; }
+      footer a:hover { text-decoration: underline; }
+    </style>
+    <script defer src="main.js" type="module"></script>
+  </head>
+  <body>
+    <div class="app">
+      <header>
+        <h1>ViT Attention Lab · WebGPU Compute</h1>
+        <span class="subtitle">DeiT-Tiny (12 layers · 3 heads · 197 tokens) running locally in WGSL shaders</span>
+      </header>
+
+      <div class="grid">
+        <div class="panel">
+          <div class="drop-zone" id="dropZone">
+            <canvas id="canvas"></canvas>
+            <div class="drop-overlay">Drop image to classify</div>
+          </div>
+
+          <div class="section-label">Sample Images</div>
+          <div class="btn-row" id="sampleImages">
+            <button data-img="golden-retriever.jpg">Dog</button>
+            <button data-img="tabby-cat.jpg">Cat</button>
+            <button data-img="macaw.jpg">Parrot</button>
+            <button data-img="sunflower.jpg">Flower</button>
+          </div>
+
+          <div class="btn-row">
+            <button id="uploadBtn">Upload Image</button>
+            <button id="occludeToggleBtn">Click to Mask</button>
+            <button id="occludePeakBtn" class="warn">Occlude Peak</button>
+            <button id="resetBtn">Reset</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="section-label">Attribution Mode</div>
+          <div class="btn-row" id="modeButtons">
+            <button data-mode="head">Single Head</button>
+            <button data-mode="mean">Head Mean</button>
+            <button data-mode="rollout" class="active">Rollout</button>
+          </div>
+
+          <div class="slider-row">
+            <label for="layerSlider">Layer</label>
+            <input type="range" id="layerSlider" min="0" max="11" value="11" step="1">
+            <span class="value" id="layerValue">12</span>
+          </div>
+          <div class="slider-row" id="headRow">
+            <label for="headSlider">Head</label>
+            <input type="range" id="headSlider" min="0" max="2" value="0" step="1">
+            <span class="value" id="headValue">1</span>
+          </div>
+          <div class="slider-row">
+            <label for="alphaSlider">Overlay</label>
+            <input type="range" id="alphaSlider" min="0" max="100" value="60" step="1">
+            <span class="value" id="alphaValue">60%</span>
+          </div>
+
+          <div class="section-label">Top-5 Predictions</div>
+          <div class="results" id="results"></div>
+
+          <div class="ablation" id="ablationStatus">
+            Ablation: baseline (no occluded patches). Click "Occlude Peak" or toggle click-masking.
+          </div>
+
+          <div class="section-label">Compute Telemetry</div>
+          <div class="telemetry">
+            <div class="metric">
+              <div class="k">Inference Latency</div>
+              <div class="v" id="metricLatency">—</div>
+            </div>
+            <div class="metric">
+              <div class="k">Attention Entropy</div>
+              <div class="v" id="metricEntropy">—</div>
+            </div>
+            <div class="metric">
+              <div class="k">Weights (Disk → GPU)</div>
+              <div class="v" id="metricMemory">—</div>
+            </div>
+            <div class="metric">
+              <div class="k">GPU Adapter</div>
+              <div class="v" id="metricAdapter">—</div>
+            </div>
+          </div>
+
+          <div class="status" id="status">Loading model weights...</div>
+        </div>
+      </div>
+
+      <footer>
+        Upstream WebGPU DeiT-Tiny engine &amp; shaders adapted from
+        <a href="https://github.com/lyonsno/webgpu-vit-attention" target="_blank" rel="noreferrer">lyonsno/webgpu-vit-attention</a>
+        (BSD-3-Clause License). Extensions: Attention Rollout (Abnar &amp; Zuidema, 2020), head-averaged attribution,
+        Shannon entropy readout, causal patch occlusion ablation, and latency/memory telemetry.
+      </footer>
+    </div>
+  </body>
+</html>
