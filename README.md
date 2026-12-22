@@ -80,8 +80,3 @@ Open `http://localhost:8080/sample/visionTransformer/`.
 
 ---
 
-## License & Attribution
-
-- Licensed under the **BSD 3-Clause License** — see [`LICENSE`](./LICENSE) and [`sample/visionTransformer/THIRD_PARTY_NOTICES.md`](./sample/visionTransformer/THIRD_PARTY_NOTICES.md).
-- Upstream WebGPU DeiT-Tiny inference engine, custom `DEIT` v2 binary format, and WGSL shaders: **Copyright (c) 2026, Noah Lyons** ([`lyonsno/webgpu-vit-attention`](https://github.com/lyonsno/webgpu-vit-attention)).
-- Extensions & deployment: **Kamil Ahmad Hashmi** ([`kamilahmadhashmi/vit-attention-lab`](https://github.com/kamilahmadhashmi/vit-attention-lab)).
