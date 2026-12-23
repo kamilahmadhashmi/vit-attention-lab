@@ -365,7 +365,7 @@ export function renderDeletionChart(
     swatch.className = 'swatch';
     swatch.style.background = s.color;
     const txt = document.createElement('span');
-    txt.textContent = `${s.name} · AUC ${s.auc.toFixed(3)}`;
+    txt.textContent = `${s.name} ${s.auc.toFixed(3)}`;
     item.append(swatch, txt);
     legend.appendChild(item);
   }

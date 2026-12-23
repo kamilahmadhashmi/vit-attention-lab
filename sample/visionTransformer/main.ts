@@ -44,7 +44,6 @@ import {
 import {
   initSpotlightSurfaces,
   initMagneticButtons,
-  playDecodeReveal,
 } from './opticalFX';
 import { CommandPalette, type PaletteCommand } from './commandPalette';
 
@@ -57,20 +56,7 @@ const ATTN_CFG: AttentionConfig = {
   gridSize: GRID_SIZE,
 };
 
-// Build coordinate ruler ticks (0..13)
-const rulerTop = document.querySelector('#rulerTop') as HTMLDivElement;
-const rulerLeft = document.querySelector('#rulerLeft') as HTMLDivElement;
-for (let i = 0; i < GRID_SIZE; i++) {
-  const t = document.createElement('span');
-  t.textContent = i % 2 === 0 ? String(i) : '·';
-  rulerTop.appendChild(t);
-  const l = document.createElement('span');
-  l.textContent = i % 2 === 0 ? String(i) : '·';
-  rulerLeft.appendChild(l);
-}
-
-// Initialize optical motion layer
-playDecodeReveal(document.querySelector('#brandTitle'));
+// Initialize clean optical interactions (no noisy title scramble)
 initSpotlightSurfaces();
 initMagneticButtons();
 
@@ -337,13 +323,10 @@ function updateVisualization() {
     const pc = pIdx % GRID_SIZE;
     positionPatchBox(selectedHighlight, pr, pc);
     selectedHighlight.style.display = 'block';
-    patchStatusDiv.textContent = `Query token: patch (${pr}, ${pc}) [tok #${selectedQueryToken}] → layer ${layer + 1} attention.`;
+    patchStatusDiv.textContent = `patch (${pr}, ${pc}) · #${selectedQueryToken}`;
   } else {
     selectedHighlight.style.display = 'none';
-    patchStatusDiv.textContent =
-      currentMode === 'rollout'
-        ? 'Query token: CLS (residual rollout propagated across layers 1→L).'
-        : 'Query token: CLS (global). Press P for Patch Mode or M for Mask Mode.';
+    patchStatusDiv.textContent = 'CLS';
   }
 
   const entropy = computeAttentionEntropy(grid);
@@ -408,22 +391,16 @@ function renderPredictions(
 
   if (occlusionMasks.length === 0 || !baselineTop) {
     ablationCard.classList.remove('drop-warning');
-    ablationBadge.textContent = 'Baseline';
-    ablationDiv.textContent =
-      'No patches occluded. Click "Occlude" or enable Mask Mode to measure causal Top-1 confidence drop.';
+    ablationBadge.textContent = '0 pp';
+    ablationDiv.textContent = 'Unoccluded';
   } else {
     const baseProbNow = softmaxProbAtIndex(logits, baselineTop.index);
     const deltaPts = (baseProbNow - baselineTop.probability) * 100;
     const sign = deltaPts > 0 ? '+' : '';
     const isDrop = deltaPts < -5;
     ablationCard.classList.toggle('drop-warning', isDrop);
-    ablationBadge.textContent = isDrop
-      ? `${sign}${deltaPts.toFixed(1)} pp DROP`
-      : `${sign}${deltaPts.toFixed(1)} pp`;
-    ablationDiv.textContent =
-      `${occlusionMasks.length} masked region${occlusionMasks.length > 1 ? 's' : ''} · ` +
-      `"${baselineTop.label}" ${(baselineTop.probability * 100).toFixed(1)}% → ${(baseProbNow * 100).toFixed(1)}% ` +
-      `(${sign}${deltaPts.toFixed(1)} pp vs. unoccluded baseline)`;
+    ablationBadge.textContent = `${sign}${deltaPts.toFixed(1)} pp`;
+    ablationDiv.textContent = `${baselineTop.label} ${(baselineTop.probability * 100).toFixed(1)}% → ${(baseProbNow * 100).toFixed(1)}%`;
   }
 }
 
@@ -453,7 +430,7 @@ async function runInferenceOnCurrentSource(isBaseline: boolean) {
     renderPredictions(predictions, logits);
     updateVisualization();
 
-    statusDiv.textContent = `Pass complete in ${elapsedMs.toFixed(0)} ms · Layer ${parseInt(layerSlider.value, 10) + 1} · ${currentMode.toUpperCase()}`;
+    statusDiv.textContent = `${elapsedMs.toFixed(0)} ms · L${parseInt(layerSlider.value, 10) + 1} · ${currentMode}`;
   } finally {
     isRunning = false;
     setBusyState(false, 'READY');
@@ -667,10 +644,10 @@ async function runFaithfulnessBenchmark() {
 
     lastBenchmarkSeries = series;
     if (cancelBenchmarkRequested) {
-      statusDiv.textContent = `Benchmark canceled (${series.length}/${methods.length} methods completed).`;
+      statusDiv.textContent = `canceled (${series.length}/${methods.length})`;
     } else if (series.length > 0) {
       const winner = [...series].sort((a, b) => a.auc - b.auc)[0];
-      statusDiv.textContent = `Faithfulness complete · Most faithful: ${winner.name} (AUC ${winner.auc.toFixed(3)})`;
+      statusDiv.textContent = `best: ${winner.name} (${winner.auc.toFixed(3)})`;
     }
   } finally {
     isRunning = false;
