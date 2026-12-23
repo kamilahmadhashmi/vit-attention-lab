@@ -1,13 +1,13 @@
 // Vision Transformer (DeiT-Tiny) — WebGPU Compute Inference + Attention Lab
 //
 // Upstream baseline: lyonsno/webgpu-vit-attention (BSD-3-Clause License).
-// Original extensions added in this fork:
-//   1. Attention mode switching: Single Head, Head Mean, and Attention Rollout
-//      (Abnar & Zuidema, 2020) using O(L*N^2) CLS-row backward propagation.
-//   2. Normalized Shannon entropy readout for measuring attention concentration.
-//   3. Interactive causal patch occlusion (click-to-occlude + auto peak masking)
-//      reporting live Top-1 probability drop (delta vs. unoccluded baseline).
-//   4. Latency telemetry (last / median / min) and INT8 vs. FP32 memory stats.
+// Original extensions:
+//   1. Attention mode switching: Single Head, Head Mean, and O(L*N^2) Attention Rollout
+//   2. Normalized Shannon entropy readout + radial gauge
+//   3. Interactive Patch-to-Patch attention explorer with live coordinate reticle
+//   4. Causal patch occlusion ablation (click-to-mask + auto peak masking, Δpp)
+//   5. Progressive Deletion Curve Faithfulness AUC benchmark with interactive SVG chart
+//   6. Real-time latency sparkline, INT8->FP32 memory bars, and GPU adapter telemetry
 
 import {
   quitIfAdapterNotAvailable,
@@ -32,6 +32,13 @@ import {
   seededShuffle,
   summarizeLatencies,
 } from './attentionAnalysis';
+import {
+  type CurveSeries,
+  renderLatencySparkline,
+  renderEntropyGauge,
+  renderMemoryBars,
+  renderDeletionChart,
+} from './uiComponents';
 
 const C = DEIT_CONFIG;
 const GRID_SIZE = C.imgSize / C.patchSize; // 14
@@ -42,9 +49,16 @@ const ATTN_CFG: AttentionConfig = {
   gridSize: GRID_SIZE,
 };
 
-// DOM elements
+// DOM references
 const canvas = document.querySelector('#canvas') as HTMLCanvasElement;
 const dropZone = document.querySelector('#dropZone') as HTMLDivElement;
+const hoverHighlight = document.querySelector('#hoverHighlight') as HTMLDivElement;
+const selectedHighlight = document.querySelector('#selectedHighlight') as HTMLDivElement;
+const maskLayer = document.querySelector('#maskLayer') as HTMLDivElement;
+const coordReadout = document.querySelector('#coordReadout') as HTMLSpanElement;
+const headerDot = document.querySelector('#headerDot') as HTMLSpanElement;
+const activePassBadge = document.querySelector('#activePassBadge') as HTMLSpanElement;
+
 const layerSlider = document.querySelector('#layerSlider') as HTMLInputElement;
 const headSlider = document.querySelector('#headSlider') as HTMLInputElement;
 const headRow = document.querySelector('#headRow') as HTMLDivElement;
@@ -52,26 +66,57 @@ const alphaSlider = document.querySelector('#alphaSlider') as HTMLInputElement;
 const layerValue = document.querySelector('#layerValue') as HTMLSpanElement;
 const headValue = document.querySelector('#headValue') as HTMLSpanElement;
 const alphaValue = document.querySelector('#alphaValue') as HTMLSpanElement;
+
 const modeButtons = document.querySelector('#modeButtons') as HTMLDivElement;
-const occludeToggleBtn = document.querySelector('#occludeToggleBtn') as HTMLButtonElement;
+const segIndicator = document.querySelector('#segIndicator') as HTMLDivElement;
+
 const patchInspectBtn = document.querySelector('#patchInspectBtn') as HTMLButtonElement;
+const occludeToggleBtn = document.querySelector('#occludeToggleBtn') as HTMLButtonElement;
 const occludePeakBtn = document.querySelector('#occludePeakBtn') as HTMLButtonElement;
 const resetBtn = document.querySelector('#resetBtn') as HTMLButtonElement;
 const uploadBtn = document.querySelector('#uploadBtn') as HTMLButtonElement;
-const runFaithfulnessBtn = document.querySelector('#runFaithfulnessBtn') as HTMLButtonElement;
-const deletionChart = document.querySelector('#deletionChart') as unknown as SVGSVGElement;
-const benchLegend = document.querySelector('#benchLegend') as HTMLDivElement;
-const patchStatusDiv = document.querySelector('#patchStatus') as HTMLDivElement;
-const resultsDiv = document.querySelector('#results') as HTMLDivElement;
-const ablationDiv = document.querySelector('#ablationStatus') as HTMLDivElement;
-const statusDiv = document.querySelector('#status') as HTMLDivElement;
-const metricLatency = document.querySelector('#metricLatency') as HTMLSpanElement;
-const metricEntropy = document.querySelector('#metricEntropy') as HTMLSpanElement;
-const metricAdapter = document.querySelector('#metricAdapter') as HTMLSpanElement;
-const metricMemory = document.querySelector('#metricMemory') as HTMLSpanElement;
 const sampleImagesDiv = document.querySelector('#sampleImages') as HTMLDivElement;
 
-// WebGPU init
+const resultsDiv = document.querySelector('#results') as HTMLDivElement;
+const ablationCard = document.querySelector('#ablationCard') as HTMLDivElement;
+const ablationBadge = document.querySelector('#ablationBadge') as HTMLSpanElement;
+const ablationDiv = document.querySelector('#ablationStatus') as HTMLDivElement;
+const patchStatusDiv = document.querySelector('#patchStatus') as HTMLDivElement;
+const statusDiv = document.querySelector('#status') as HTMLDivElement;
+
+const metricLatencyLast = document.querySelector('#metricLatencyLast') as HTMLDivElement;
+const metricLatencySub = document.querySelector('#metricLatencySub') as HTMLDivElement;
+const latencySparkline = document.querySelector('#latencySparkline') as unknown as SVGSVGElement;
+const metricEntropyVal = document.querySelector('#metricEntropyVal') as HTMLDivElement;
+const metricEntropyClass = document.querySelector('#metricEntropyClass') as HTMLDivElement;
+const entropyGauge = document.querySelector('#entropyGauge') as unknown as SVGSVGElement;
+const memoryBars = document.querySelector('#memoryBars') as HTMLDivElement;
+const metricRatio = document.querySelector('#metricRatio') as HTMLSpanElement;
+const metricAdapter = document.querySelector('#metricAdapter') as HTMLDivElement;
+const metricAvail = document.querySelector('#metricAvail') as HTMLDivElement;
+
+const runFaithfulnessBtn = document.querySelector('#runFaithfulnessBtn') as HTMLButtonElement;
+const cancelBenchBtn = document.querySelector('#cancelBenchBtn') as HTMLButtonElement;
+const benchProgressTrack = document.querySelector('#benchProgressTrack') as HTMLDivElement;
+const benchProgressFill = document.querySelector('#benchProgressFill') as HTMLDivElement;
+const deletionChart = document.querySelector('#deletionChart') as unknown as SVGSVGElement;
+const chartEmpty = document.querySelector('#chartEmpty') as HTMLDivElement;
+const chartTooltip = document.querySelector('#chartTooltip') as HTMLDivElement;
+const benchLegend = document.querySelector('#benchLegend') as HTMLDivElement;
+
+// Sync slider CSS fill progress
+function syncSliderFill(slider: HTMLInputElement) {
+  const min = parseFloat(slider.min);
+  const max = parseFloat(slider.max);
+  const val = parseFloat(slider.value);
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  slider.style.setProperty('--fill', `${pct.toFixed(1)}%`);
+}
+syncSliderFill(layerSlider);
+syncSliderFill(headSlider);
+syncSliderFill(alphaSlider);
+
+// WebGPU adapter initialization
 const adapter = await navigator.gpu?.requestAdapter({
   featureLevel: 'compatibility',
 });
@@ -83,13 +128,17 @@ quitIfLimitLessThan(adapter, 'maxComputeInvocationsPerWorkgroup', 256, limits);
 const device = await adapter.requestDevice({ requiredLimits: limits });
 quitIfWebGPUNotAvailableOrMissingFeatures(adapter, device);
 
-// Display adapter name if available
+// Display real detected adapter telemetry (never hardcoded)
 const adapterInfo = (adapter as GPUAdapter & { info?: GPUAdapterInfo }).info;
 if (adapterInfo) {
-  const parts = [adapterInfo.vendor, adapterInfo.architecture || adapterInfo.description].filter(Boolean);
-  metricAdapter.textContent = parts.length > 0 ? parts.join(' · ') : 'WebGPU Ready';
+  const parts = [adapterInfo.vendor, adapterInfo.architecture || adapterInfo.description]
+    .filter(Boolean)
+    .map((s) => String(s).toUpperCase());
+  metricAdapter.textContent = parts.length > 0 ? parts.join(' · ') : 'WebGPU Adapter';
+  metricAvail.textContent = adapterInfo.description || 'Compute shader ready';
 } else {
-  metricAdapter.textContent = 'WebGPU Ready';
+  metricAdapter.textContent = 'WebGPU Adapter';
+  metricAvail.textContent = 'Compute shader ready';
 }
 
 canvas.width = C.imgSize * 2;
@@ -99,67 +148,73 @@ const context = canvas.getContext('webgpu')!;
 const presentationFormat = navigator.gpu.getPreferredCanvasFormat();
 context.configure({ device, format: presentationFormat });
 
-// --- Initialize components ---
+// Initialize engine & visualizer
 const inference = new VitInference(device);
 const visualizer = new AttentionVisualizer(device, context, presentationFormat);
 visualizer.initialize();
 
-// --- State ---
+// Application state
 let labels: string[] = [];
 let modelReady = false;
 let currentAttnWeights: Float32Array | null = null;
 let currentMode: AttentionMode = 'rollout';
 let currentGrid: Float32Array | null = null;
 let interactionMode: 'upload' | 'mask' | 'patch' = 'upload';
-let selectedQueryToken = 0; // 0 = CLS, 1..196 = spatial patch token
+let selectedQueryToken = 0; // 0 = CLS, 1..196 = spatial patch
+let cancelBenchmarkRequested = false;
 
-// Source image cache (pre-cropped 224x224 canvas) for non-destructive occlusion
 const sourceCanvas = document.createElement('canvas');
 sourceCanvas.width = C.imgSize;
 sourceCanvas.height = C.imgSize;
 const sourceCtx = sourceCanvas.getContext('2d')!;
 let hasSourceImage = false;
 
-// Active occlusion boxes in 224x224 pixel coordinates
 interface MaskBox {
   x: number;
   y: number;
   size: number;
 }
 let occlusionMasks: MaskBox[] = [];
-
-// Unoccluded baseline prediction for causal ablation comparison
 let baselineTop: { label: string; probability: number; index: number } | null = null;
 const latencySamples: number[] = [];
 
-// --- Load weights and labels ---
-statusDiv.textContent = 'Loading quantized DeiT-Tiny weights (5.8 MB INT8)...';
+// Load weights & labels
+statusDiv.textContent = 'Loading quantized DeiT-Tiny weights (deit-tiny-int8.bin)…';
+renderEntropyGauge(entropyGauge, 0);
 
 try {
+  const weightUrl = '../../assets/models/deit-tiny-int8.bin';
   const [weights, loadedLabels] = await Promise.all([
-    loadWeights('../../assets/models/deit-tiny-int8.bin'),
+    loadWeights(weightUrl),
     loadImageNetLabels('../../assets/models/imagenet-labels.json'),
   ]);
   labels = loadedLabels;
 
-  // Measure actual FP32 dequantized tensor bytes uploaded to GPU
+  const diskBytes = weights.diskBytes;
   let fp32Bytes = 0;
   for (const t of weights.tensors.values()) {
     fp32Bytes += t.data.byteLength;
   }
-  metricMemory.textContent = `5.8 MB INT8 → ${(fp32Bytes / (1024 * 1024)).toFixed(1)} MB FP32`;
+  renderMemoryBars(memoryBars, diskBytes, fp32Bytes);
+  metricRatio.textContent = `${(fp32Bytes / diskBytes).toFixed(2)}× expansion`;
 
   await inference.initialize(weights);
   modelReady = true;
-  statusDiv.textContent = 'Ready. Drop an image or choose a sample.';
+  statusDiv.textContent = 'Ready · Local WebGPU inference initialized.';
 } catch (e) {
-  statusDiv.textContent = `Failed to load: ${
-    e instanceof Error ? e.message : String(e)
-  }`;
+  headerDot.classList.add('error');
+  statusDiv.textContent = `Failed to load model: ${e instanceof Error ? e.message : String(e)}`;
   console.error(e);
 }
 
-// --- Image preprocessing ---
+// Busy-state visual helper
+function setBusyState(busy: boolean, label?: string) {
+  dropZone.classList.toggle('inferring', busy);
+  headerDot.classList.toggle('busy', busy);
+  activePassBadge.textContent = label || (busy ? 'COMPUTING' : 'READY');
+}
+
+// Image preprocessing
 function storeSourceImage(img: HTMLImageElement | HTMLCanvasElement) {
   const scale = Math.max(C.imgSize / img.width, C.imgSize / img.height);
   const sw = img.width * scale;
@@ -169,6 +224,19 @@ function storeSourceImage(img: HTMLImageElement | HTMLCanvasElement) {
   sourceCtx.clearRect(0, 0, C.imgSize, C.imgSize);
   sourceCtx.drawImage(img, sx, sy, sw, sh);
   hasSourceImage = true;
+}
+
+function renderMaskOutlines() {
+  maskLayer.replaceChildren();
+  for (const box of occlusionMasks) {
+    const el = document.createElement('div');
+    el.className = 'mask-box-outline';
+    el.style.left = `${(box.x / C.imgSize) * 100}%`;
+    el.style.top = `${(box.y / C.imgSize) * 100}%`;
+    el.style.width = `${(box.size / C.imgSize) * 100}%`;
+    el.style.height = `${(box.size / C.imgSize) * 100}%`;
+    maskLayer.appendChild(el);
+  }
 }
 
 function buildMaskedInput(): {
@@ -181,7 +249,6 @@ function buildMaskedInput(): {
   const ctx = tmpCanvas.getContext('2d')!;
   ctx.drawImage(sourceCanvas, 0, 0);
 
-  // Paint occlusion boxes with ImageNet mean gray (neutral after normalization)
   if (occlusionMasks.length > 0) {
     ctx.fillStyle = 'rgb(124, 116, 104)';
     for (const box of occlusionMasks) {
@@ -191,22 +258,26 @@ function buildMaskedInput(): {
 
   const imageData = ctx.getImageData(0, 0, C.imgSize, C.imgSize);
   const rgba = imageData.data;
-
-  // ImageNet normalization: (pixel/255 - mean) / std
   const mean = [0.485, 0.456, 0.406];
   const std = [0.229, 0.224, 0.225];
   const normalized = new Float32Array(C.imgSize * C.imgSize * C.channels);
   for (let i = 0; i < C.imgSize * C.imgSize; i++) {
     for (let c = 0; c < 3; c++) {
-      normalized[i * 3 + c] =
-        (rgba[i * 4 + c] / 255.0 - mean[c]) / std[c];
+      normalized[i * 3 + c] = (rgba[i * 4 + c] / 255.0 - mean[c]) / std[c];
     }
   }
-
   return { normalized, rgba };
 }
 
-// --- Attention rendering & entropy readout ---
+function positionPatchBox(el: HTMLDivElement, row: number, col: number) {
+  const cellPct = 100 / GRID_SIZE;
+  el.style.left = `${col * cellPct}%`;
+  el.style.top = `${row * cellPct}%`;
+  el.style.width = `${cellPct}%`;
+  el.style.height = `${cellPct}%`;
+}
+
+// Update attention map & entropy gauge
 function updateVisualization() {
   if (!currentAttnWeights) return;
   const layer = parseInt(layerSlider.value, 10);
@@ -214,106 +285,129 @@ function updateVisualization() {
 
   let grid: Float32Array;
   if (currentMode === 'head') {
-    grid = selectedQueryToken === 0
-      ? extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head)
-      : extractTokenAttention(currentAttnWeights, ATTN_CFG, layer, head, selectedQueryToken);
+    grid =
+      selectedQueryToken === 0
+        ? extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head)
+        : extractTokenAttention(currentAttnWeights, ATTN_CFG, layer, head, selectedQueryToken);
   } else if (currentMode === 'mean') {
-    grid = selectedQueryToken === 0
-      ? computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer)
-      : computeTokenHeadMean(currentAttnWeights, ATTN_CFG, layer, selectedQueryToken);
+    grid =
+      selectedQueryToken === 0
+        ? computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer)
+        : computeTokenHeadMean(currentAttnWeights, ATTN_CFG, layer, selectedQueryToken);
   } else {
     grid = computeAttentionRollout(currentAttnWeights, ATTN_CFG, layer, 0.5);
   }
   currentGrid = grid;
 
-  if (selectedQueryToken === 0 || currentMode === 'rollout') {
-    patchStatusDiv.textContent =
-      currentMode === 'rollout'
-        ? 'Query token: CLS (Rollout propagates across layers 1→L).'
-        : 'Query token: CLS (global). Toggle "Patch Mode" and click any patch to inspect token-to-patch attention.';
-  } else {
+  // Update selected patch reticle
+  if (selectedQueryToken > 0 && currentMode !== 'rollout') {
     const pIdx = selectedQueryToken - 1;
     const pr = Math.floor(pIdx / GRID_SIZE);
     const pc = pIdx % GRID_SIZE;
+    positionPatchBox(selectedHighlight, pr, pc);
+    selectedHighlight.style.display = 'block';
+    patchStatusDiv.textContent = `Query token: patch (${pr}, ${pc}) [token #${selectedQueryToken}] → layer ${layer + 1} attention row.`;
+  } else {
+    selectedHighlight.style.display = 'none';
     patchStatusDiv.textContent =
-      `Query token: patch (${pr}, ${pc}) [idx ${pIdx}] → showing where this patch attends in layer ${layer + 1}.`;
+      currentMode === 'rollout'
+        ? 'Query token: CLS (residual rollout propagated across layers 1→L).'
+        : 'Query token: CLS (global). Toggle Patch Mode to click any 16×16 patch.';
   }
 
+  // Update entropy gauge
   const entropy = computeAttentionEntropy(grid);
   const focusLabel =
     entropy < 0.65 ? 'Focused' : entropy < 0.85 ? 'Balanced' : 'Diffuse';
-  metricEntropy.textContent = `${entropy.toFixed(2)} (${focusLabel})`;
+  metricEntropyVal.textContent = `${entropy.toFixed(2)}`;
+  metricEntropyClass.textContent = `${focusLabel} distribution`;
+  renderEntropyGauge(entropyGauge, entropy);
 
   visualizer.updateAttentionGrid(grid);
   visualizer.render();
 }
 
-// --- Render Top-K prediction bars ---
+function softmaxProbAtIndex(logits: Float32Array, targetIdx: number): number {
+  let maxLogit = -Infinity;
+  for (let i = 0; i < logits.length; i++) {
+    if (logits[i] > maxLogit) maxLogit = logits[i];
+  }
+  let sum = 0;
+  for (let i = 0; i < logits.length; i++) {
+    sum += Math.exp(logits[i] - maxLogit);
+  }
+  return Math.exp(logits[targetIdx] - maxLogit) / sum;
+}
+
+// Render Top-5 predictions & causal ablation readout
 function renderPredictions(
   predictions: Array<{ label: string; probability: number; index: number }>,
   logits: Float32Array
 ) {
   resultsDiv.replaceChildren();
-  for (const p of predictions) {
+  predictions.forEach((p, rank) => {
     const pct = p.probability * 100;
     const row = document.createElement('div');
-    row.className = 'prediction';
+    row.className = rank === 0 ? 'pred-row top' : 'pred-row';
 
-    const header = document.createElement('div');
-    header.className = 'prediction-header';
-    const labelSpan = document.createElement('span');
-    labelSpan.textContent = p.label;
-    const probSpan = document.createElement('span');
-    probSpan.className = 'prob';
-    probSpan.textContent = `${pct.toFixed(1)}%`;
-    header.append(labelSpan, probSpan);
+    const head = document.createElement('div');
+    head.className = 'pred-head';
+    const left = document.createElement('span');
+    left.className = 'pred-left';
+    const rankEl = document.createElement('span');
+    rankEl.className = 'pred-rank';
+    rankEl.textContent = `0${rank + 1}`;
+    const labelEl = document.createElement('span');
+    labelEl.className = 'pred-label';
+    labelEl.textContent = p.label;
+    left.append(rankEl, labelEl);
 
-    const barTrack = document.createElement('div');
-    barTrack.className = 'bar-track';
-    const barFill = document.createElement('div');
-    barFill.className = 'bar-fill';
-    barFill.style.width = `${Math.min(100, Math.max(1, pct))}%`;
-    barTrack.appendChild(barFill);
+    const probEl = document.createElement('span');
+    probEl.className = 'pred-prob';
+    probEl.textContent = `${pct.toFixed(1)}%`;
+    head.append(left, probEl);
 
-    row.append(header, barTrack);
+    const track = document.createElement('div');
+    track.className = 'bar-track';
+    const fill = document.createElement('div');
+    fill.className = 'bar-fill';
+    fill.style.width = `${Math.min(100, Math.max(1.2, pct)).toFixed(1)}%`;
+    track.appendChild(fill);
+
+    row.append(head, track);
     resultsDiv.appendChild(row);
-  }
+  });
 
-  // Update causal ablation readout
   if (occlusionMasks.length === 0 || !baselineTop) {
+    ablationCard.classList.remove('drop-warning');
+    ablationBadge.textContent = 'Baseline';
     ablationDiv.textContent =
-      'Ablation: baseline (no occluded patches). Click "Occlude Peak" or toggle click-masking.';
-    ablationDiv.classList.remove('active-drop');
+      'No patches occluded. Click "Occlude Peak" or enable Mask Mode to measure causal Top-1 confidence drop.';
   } else {
-    // Recompute probability of the original baseline class under occlusion
-    let maxLogit = -Infinity;
-    for (let i = 0; i < logits.length; i++) {
-      if (logits[i] > maxLogit) maxLogit = logits[i];
-    }
-    let expSum = 0;
-    for (let i = 0; i < logits.length; i++) {
-      expSum += Math.exp(logits[i] - maxLogit);
-    }
-    const baseProbNow = Math.exp(logits[baselineTop.index] - maxLogit) / expSum;
+    const baseProbNow = softmaxProbAtIndex(logits, baselineTop.index);
     const deltaPts = (baseProbNow - baselineTop.probability) * 100;
     const sign = deltaPts > 0 ? '+' : '';
+    const isDrop = deltaPts < -5;
+    ablationCard.classList.toggle('drop-warning', isDrop);
+    ablationBadge.textContent = isDrop
+      ? `${sign}${deltaPts.toFixed(1)} pp DROP`
+      : `${sign}${deltaPts.toFixed(1)} pp`;
     ablationDiv.textContent =
-      `Causal Ablation (${occlusionMasks.length} mask${occlusionMasks.length > 1 ? 's' : ''}): ` +
-      `"${baselineTop.label}" ${(baselineTop.probability * 100).toFixed(1)}% → ` +
-      `${(baseProbNow * 100).toFixed(1)}% (${sign}${deltaPts.toFixed(1)} pp)`;
-    ablationDiv.classList.toggle('active-drop', deltaPts < -5);
+      `${occlusionMasks.length} masked region${occlusionMasks.length > 1 ? 's' : ''} · ` +
+      `"${baselineTop.label}" ${(baselineTop.probability * 100).toFixed(1)}% → ${(baseProbNow * 100).toFixed(1)}% ` +
+      `(${sign}${deltaPts.toFixed(1)} pp vs. unoccluded baseline)`;
   }
 }
 
-// --- Run inference ---
+// Run forward pass
 let isRunning = false;
 async function runInferenceOnCurrentSource(isBaseline: boolean) {
   if (isRunning || !modelReady || !hasSourceImage) return;
   isRunning = true;
+  setBusyState(true, 'INFERENCE');
   try {
-    statusDiv.textContent = 'Running WebGPU compute pass...';
+    renderMaskOutlines();
     const { normalized, rgba } = buildMaskedInput();
-
     visualizer.uploadImage(rgba, C.imgSize, C.imgSize);
     inference.uploadImage(normalized);
 
@@ -321,9 +415,11 @@ async function runInferenceOnCurrentSource(isBaseline: boolean) {
     currentAttnWeights = attnWeights;
 
     latencySamples.push(elapsedMs);
-    if (latencySamples.length > 30) latencySamples.shift();
+    if (latencySamples.length > 24) latencySamples.shift();
     const stats = summarizeLatencies(latencySamples);
-    metricLatency.textContent = `${stats.lastMs.toFixed(0)}ms (med ${stats.medianMs.toFixed(0)} · min ${stats.minMs.toFixed(0)})`;
+    metricLatencyLast.textContent = `${stats.lastMs.toFixed(0)} ms`;
+    metricLatencySub.textContent = `med ${stats.medianMs.toFixed(0)} · min ${stats.minMs.toFixed(0)} ms`;
+    renderLatencySparkline(latencySparkline, latencySamples);
 
     const predictions = topK(logits, labels, 5);
     if (isBaseline) {
@@ -332,9 +428,10 @@ async function runInferenceOnCurrentSource(isBaseline: boolean) {
     renderPredictions(predictions, logits);
     updateVisualization();
 
-    statusDiv.textContent = `Done in ${elapsedMs.toFixed(0)} ms · Layer ${parseInt(layerSlider.value, 10) + 1} · ${currentMode.toUpperCase()}`;
+    statusDiv.textContent = `Pass complete in ${elapsedMs.toFixed(0)} ms · Layer ${parseInt(layerSlider.value, 10) + 1} · ${currentMode.toUpperCase()}`;
   } finally {
     isRunning = false;
+    setBusyState(false, 'READY');
   }
 }
 
@@ -345,13 +442,17 @@ async function classifyNewImage(img: HTMLImageElement | HTMLCanvasElement) {
   await runInferenceOnCurrentSource(true);
 }
 
-// --- Mode selector ---
+// Segmented attribution mode switcher
+const MODE_INDEX: Record<AttentionMode, number> = { head: 0, mean: 1, rollout: 2 };
 function setMode(mode: AttentionMode) {
   currentMode = mode;
+  segIndicator.style.transform = `translateX(${MODE_INDEX[mode] * 100}%)`;
   modeButtons.querySelectorAll('button').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-mode') === mode);
+    const active = btn.getAttribute('data-mode') === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
-  headRow.style.opacity = mode === 'head' ? '1' : '0.4';
+  headRow.classList.toggle('disabled', mode !== 'head');
   headSlider.disabled = mode !== 'head';
   updateVisualization();
 }
@@ -363,54 +464,53 @@ modeButtons.addEventListener('click', (e) => {
   if (mode) setMode(mode);
 });
 
-// --- Slider handlers ---
+// Sliders
 layerSlider.addEventListener('input', () => {
+  syncSliderFill(layerSlider);
   layerValue.textContent = String(parseInt(layerSlider.value, 10) + 1);
   updateVisualization();
 });
 
 headSlider.addEventListener('input', () => {
+  syncSliderFill(headSlider);
   headValue.textContent = String(parseInt(headSlider.value, 10) + 1);
-  if (currentMode === 'head') {
-    updateVisualization();
-  }
+  if (currentMode === 'head') updateVisualization();
 });
 
 alphaSlider.addEventListener('input', () => {
+  syncSliderFill(alphaSlider);
   const alpha = parseInt(alphaSlider.value, 10);
   alphaValue.textContent = `${alpha}%`;
   visualizer.setOverlayAlpha(alpha / 100);
-  if (currentAttnWeights) {
-    visualizer.render();
-  }
+  if (currentAttnWeights) visualizer.render();
 });
 
-// --- Interaction mode helpers (upload vs. mask vs. patch inspect) ---
+// Interaction mode toggles
 function setInteractionMode(mode: 'upload' | 'mask' | 'patch') {
   interactionMode = mode;
+  patchInspectBtn.classList.toggle('active-purple', mode === 'patch');
   occludeToggleBtn.classList.toggle('active', mode === 'mask');
-  patchInspectBtn.classList.toggle('active', mode === 'patch');
-  occludeToggleBtn.textContent = mode === 'mask' ? 'Mask Mode: ON' : 'Mask Mode';
-  patchInspectBtn.textContent = mode === 'patch' ? 'Patch Mode: ON' : 'Patch Mode';
+  dropZone.classList.toggle('show-grid', mode !== 'upload');
   canvas.style.cursor = mode === 'upload' ? 'pointer' : 'crosshair';
+  if (mode === 'upload') {
+    hoverHighlight.style.opacity = '0';
+    coordReadout.textContent = '224×224 · 14×14 grid';
+  }
 }
+
+patchInspectBtn.addEventListener('click', () => {
+  const next = interactionMode === 'patch' ? 'upload' : 'patch';
+  setInteractionMode(next);
+  if (next === 'patch' && currentMode === 'rollout') setMode('mean');
+});
 
 occludeToggleBtn.addEventListener('click', () => {
   setInteractionMode(interactionMode === 'mask' ? 'upload' : 'mask');
 });
 
-patchInspectBtn.addEventListener('click', () => {
-  const next = interactionMode === 'patch' ? 'upload' : 'patch';
-  setInteractionMode(next);
-  if (next === 'patch' && currentMode === 'rollout') {
-    setMode('mean');
-  }
-});
-
 occludePeakBtn.addEventListener('click', async () => {
   if (!currentGrid || !hasSourceImage) return;
   const peak = findTopAttentionPatch(currentGrid, GRID_SIZE);
-  // Mask a 32x32 region centered on the highest-attention 16x16 patch
   const boxSize = C.patchSize * 2;
   const cx = peak.col * C.patchSize + C.patchSize / 2;
   const cy = peak.row * C.patchSize + C.patchSize / 2;
@@ -424,22 +524,31 @@ resetBtn.addEventListener('click', async () => {
   if (!hasSourceImage) return;
   occlusionMasks = [];
   selectedQueryToken = 0;
+  setInteractionMode('upload');
   await runInferenceOnCurrentSource(true);
 });
 
-// --- Deletion Curve Faithfulness Benchmark ---
-function softmaxProbAtIndex(logits: Float32Array, targetIdx: number): number {
-  let maxLogit = -Infinity;
-  for (let i = 0; i < logits.length; i++) {
-    if (logits[i] > maxLogit) maxLogit = logits[i];
-  }
-  let sum = 0;
-  for (let i = 0; i < logits.length; i++) {
-    sum += Math.exp(logits[i] - maxLogit);
-  }
-  return Math.exp(logits[targetIdx] - maxLogit) / sum;
-}
+// Canvas hover reticle & coordinates
+canvas.addEventListener('pointermove', (e) => {
+  if (interactionMode === 'upload') return;
+  const rect = canvas.getBoundingClientRect();
+  const px = ((e.clientX - rect.left) / rect.width) * C.imgSize;
+  const py = ((e.clientY - rect.top) / rect.height) * C.imgSize;
+  const col = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(px / C.patchSize)));
+  const row = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(py / C.patchSize)));
+  positionPatchBox(hoverHighlight, row, col);
+  hoverHighlight.style.opacity = '1';
+  coordReadout.textContent = `row ${row} · col ${col} · tok #${1 + row * GRID_SIZE + col}`;
+});
 
+canvas.addEventListener('pointerleave', () => {
+  hoverHighlight.style.opacity = '0';
+  if (interactionMode === 'upload') {
+    coordReadout.textContent = '224×224 · 14×14 grid';
+  }
+});
+
+// Faithfulness Benchmark (live GPU passes + cancellation)
 function buildNormalizedFromPatches(maskedPatchIndices: number[]): Float32Array {
   const tmpCanvas = document.createElement('canvas');
   tmpCanvas.width = C.imgSize;
@@ -468,104 +577,20 @@ function buildNormalizedFromPatches(maskedPatchIndices: number[]): Float32Array 
   return normalized;
 }
 
-interface CurveSeries {
-  name: string;
-  color: string;
-  probs: number[];
-  auc: number;
-}
-
-function renderDeletionChart(fractions: number[], series: CurveSeries[]) {
-  const ns = 'http://www.w3.org/2000/svg';
-  deletionChart.replaceChildren();
-
-  const W = 360;
-  const H = 135;
-  const padL = 32;
-  const padR = 10;
-  const padT = 10;
-  const padB = 22;
-  const plotW = W - padL - padR;
-  const plotH = H - padT - padB;
-
-  const mk = (tag: string, attrs: Record<string, string>) => {
-    const el = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    return el;
-  };
-
-  // Grid lines & axes
-  for (const frac of [0, 0.5, 1]) {
-    const y = padT + (1 - frac) * plotH;
-    deletionChart.appendChild(
-      mk('line', {
-        x1: String(padL),
-        y1: String(y),
-        x2: String(padL + plotW),
-        y2: String(y),
-        stroke: '#252c3b',
-        'stroke-width': '1',
-      })
-    );
-    const label = mk('text', {
-      x: String(padL - 5),
-      y: String(y + 3),
-      fill: '#8b95a8',
-      'font-size': '9',
-      'text-anchor': 'end',
-    });
-    label.textContent = `${Math.round(frac * 100)}%`;
-    deletionChart.appendChild(label);
-  }
-
-  for (const f of fractions) {
-    const x = padL + f * plotW;
-    const label = mk('text', {
-      x: String(x),
-      y: String(H - 6),
-      fill: '#8b95a8',
-      'font-size': '9',
-      'text-anchor': 'middle',
-    });
-    label.textContent = `${Math.round(f * 100)}%`;
-    deletionChart.appendChild(label);
-  }
-
-  // Series lines
-  for (const s of series) {
-    const points = fractions
-      .map((f, i) => `${(padL + f * plotW).toFixed(1)},${(padT + (1 - s.probs[i]) * plotH).toFixed(1)}`)
-      .join(' ');
-    deletionChart.appendChild(
-      mk('polyline', {
-        fill: 'none',
-        stroke: s.color,
-        'stroke-width': '2',
-        points,
-      })
-    );
-  }
-
-  // Legend sorted by AUC (lowest = most faithful)
-  benchLegend.replaceChildren();
-  const sorted = [...series].sort((a, b) => a.auc - b.auc);
-  for (const s of sorted) {
-    const item = document.createElement('span');
-    item.className = 'legend-item';
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.background = s.color;
-    const txt = document.createElement('span');
-    txt.textContent = `${s.name}: AUC ${s.auc.toFixed(3)}`;
-    item.append(swatch, txt);
-    benchLegend.appendChild(item);
-  }
-}
+cancelBenchBtn.addEventListener('click', () => {
+  cancelBenchmarkRequested = true;
+});
 
 runFaithfulnessBtn.addEventListener('click', async () => {
   if (isRunning || !modelReady || !hasSourceImage || !currentAttnWeights || !baselineTop) return;
   isRunning = true;
+  cancelBenchmarkRequested = false;
   runFaithfulnessBtn.disabled = true;
+  cancelBenchBtn.style.display = 'inline-flex';
+  benchProgressTrack.classList.add('active');
+  benchProgressFill.style.width = '0%';
+  setBusyState(true, 'BENCHMARK');
+
   try {
     const layer = parseInt(layerSlider.value, 10);
     const head = parseInt(headSlider.value, 10);
@@ -575,55 +600,71 @@ runFaithfulnessBtn.addEventListener('click', async () => {
     const methods: Array<{ name: string; color: string; order: number[] }> = [
       {
         name: 'Single Head',
-        color: '#a78bfa',
+        color: '#A78BFA',
         order: rankPatchesDescending(extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head)),
       },
       {
         name: 'Head Mean',
-        color: '#38bdf8',
+        color: '#38BDF8',
         order: rankPatchesDescending(computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer)),
       },
       {
         name: 'Rollout',
-        color: '#34d399',
+        color: '#34D399',
         order: rankPatchesDescending(computeAttentionRollout(currentAttnWeights, ATTN_CFG, layer, 0.5)),
       },
       {
         name: 'Random',
-        color: '#94a3b8',
+        color: '#8998AA',
         order: seededShuffle(C.numPatches, 1337),
       },
     ];
 
+    const totalPasses = methods.length * (fractions.length - 1);
+    let completedPasses = 0;
     const series: CurveSeries[] = [];
+
     for (const m of methods) {
+      if (cancelBenchmarkRequested) break;
       const probs: number[] = [baselineTop.probability];
       for (let i = 1; i < fractions.length; i++) {
+        if (cancelBenchmarkRequested) break;
         const k = Math.round(fractions[i] * C.numPatches);
-        statusDiv.textContent = `Benchmarking ${m.name} (${Math.round(fractions[i] * 100)}% masked)...`;
+        statusDiv.textContent = `Benchmarking ${m.name} · ${Math.round(fractions[i] * 100)}% masked (${completedPasses + 1}/${totalPasses})…`;
         const norm = buildNormalizedFromPatches(m.order.slice(0, k));
         inference.uploadImage(norm);
         const { logits } = await inference.run();
         probs.push(softmaxProbAtIndex(logits, targetIdx));
+        completedPasses++;
+        benchProgressFill.style.width = `${(completedPasses / totalPasses) * 100}%`;
       }
-      series.push({
-        name: m.name,
-        color: m.color,
-        probs,
-        auc: computeDeletionAUC(fractions, probs),
-      });
+      if (probs.length === fractions.length) {
+        series.push({
+          name: m.name,
+          color: m.color,
+          probs,
+          auc: computeDeletionAUC(fractions, probs),
+        });
+        renderDeletionChart(deletionChart, benchLegend, chartTooltip, chartEmpty, fractions, series, true);
+      }
     }
 
-    renderDeletionChart(fractions, series);
-    const winner = [...series].sort((a, b) => a.auc - b.auc)[0];
-    statusDiv.textContent = `Faithfulness complete · Most faithful: ${winner.name} (AUC ${winner.auc.toFixed(3)})`;
+    if (cancelBenchmarkRequested) {
+      statusDiv.textContent = `Benchmark canceled (${series.length}/${methods.length} methods completed).`;
+    } else if (series.length > 0) {
+      const winner = [...series].sort((a, b) => a.auc - b.auc)[0];
+      statusDiv.textContent = `Faithfulness complete · Most faithful: ${winner.name} (AUC ${winner.auc.toFixed(3)})`;
+    }
   } finally {
     isRunning = false;
     runFaithfulnessBtn.disabled = false;
+    cancelBenchBtn.style.display = 'none';
+    benchProgressTrack.classList.remove('active');
+    setBusyState(false, 'READY');
   }
 });
 
-// --- File upload / Drag & drop ---
+// Upload & Drag-and-drop
 function handleFile(file: File) {
   if (!file.type.startsWith('image/')) return;
   const img = new Image();
@@ -659,7 +700,7 @@ canvas.addEventListener('click', async (e) => {
   if (interactionMode === 'patch') {
     const col = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(px / C.patchSize)));
     const row = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(py / C.patchSize)));
-    selectedQueryToken = 1 + row * GRID_SIZE + col; // token 0 is CLS
+    selectedQueryToken = 1 + row * GRID_SIZE + col;
     if (currentMode === 'rollout') {
       setMode('mean');
     } else {
@@ -668,7 +709,6 @@ canvas.addEventListener('click', async (e) => {
     return;
   }
 
-  // Mask mode
   const boxSize = C.patchSize * 2;
   const x = Math.max(0, Math.min(C.imgSize - boxSize, Math.round(px - boxSize / 2)));
   const y = Math.max(0, Math.min(C.imgSize - boxSize, Math.round(py - boxSize / 2)));
@@ -691,9 +731,9 @@ dropZone.addEventListener('drop', (e) => {
   if (e.dataTransfer?.files.length) handleFile(e.dataTransfer.files[0]);
 });
 
-// --- Sample image buttons ---
+// Sample image cards
 async function loadSampleImage(filename: string) {
-  statusDiv.textContent = `Loading ${filename}...`;
+  statusDiv.textContent = `Loading ${filename}…`;
   sampleImagesDiv.querySelectorAll('button').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-img') === filename);
   });
@@ -720,7 +760,7 @@ sampleImagesDiv.addEventListener('click', (e) => {
   if (imgFile) loadSampleImage(imgFile);
 });
 
-// Default to Rollout mode and load initial sample
+// Boot default mode + initial sample
 setMode('rollout');
 if (modelReady) {
   loadSampleImage('golden-retriever.jpg');

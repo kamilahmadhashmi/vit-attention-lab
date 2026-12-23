@@ -21,6 +21,7 @@ export interface TensorData {
 
 export interface ModelWeights {
   tensors: Map<string, TensorData>;
+  diskBytes: number;
 }
 
 export async function loadWeights(url: string): Promise<ModelWeights> {
@@ -105,7 +106,7 @@ export async function loadWeights(url: string): Promise<ModelWeights> {
     tensors.set(name, { name, shape, data });
   }
 
-  return { tensors };
+  return { tensors, diskBytes: buffer.byteLength };
 }
 
 export function createTensorBuffer(

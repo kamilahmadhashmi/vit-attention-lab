@@ -4,383 +4,275 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
     <title>ViT Attention Lab — WebGPU Compute</title>
-    <style>
-      :root {
-        --bg: #0c0f14;
-        --panel: #141923;
-        --border: #252c3b;
-        --text: #e6ebf5;
-        --muted: #8b95a8;
-        --accent: #38bdf8;
-        --accent-soft: rgba(56, 189, 248, 0.14);
-        --warn: #f59e0b;
-        --warn-soft: rgba(245, 158, 11, 0.14);
-      }
-      * { box-sizing: border-box; }
-      html, body {
-        margin: 0;
-        min-height: 100%;
-        background: var(--bg);
-        color: var(--text);
-        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      }
-      body {
-        display: flex;
-        justify-content: center;
-        padding: 24px 16px 40px;
-      }
-      .app {
-        width: 100%;
-        max-width: 960px;
-        display: flex;
-        flex-direction: column;
-        gap: 18px;
-      }
-      header {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: baseline;
-        gap: 8px;
-        border-bottom: 1px solid var(--border);
-        padding-bottom: 12px;
-      }
-      header h1 {
-        margin: 0;
-        font-size: 20px;
-        font-weight: 650;
-        letter-spacing: -0.02em;
-      }
-      header .subtitle {
-        font-size: 13px;
-        color: var(--muted);
-      }
-      .grid {
-        display: grid;
-        grid-template-columns: minmax(300px, 460px) 1fr;
-        gap: 18px;
-        align-items: start;
-      }
-      @media (max-width: 780px) {
-        .grid { grid-template-columns: 1fr; }
-      }
-      .panel {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .drop-zone {
-        position: relative;
-        width: 100%;
-        aspect-ratio: 1 / 1;
-      }
-      canvas {
-        width: 100%;
-        height: 100%;
-        display: block;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        cursor: pointer;
-        background: #000;
-      }
-      .drop-overlay {
-        display: none;
-        position: absolute;
-        inset: 0;
-        background: rgba(56, 189, 248, 0.22);
-        border: 2px dashed var(--accent);
-        border-radius: 6px;
-        place-content: center center;
-        font-size: 16px;
-        font-weight: 600;
-        color: #fff;
-      }
-      .drop-zone.dragover .drop-overlay { display: flex; }
-      .btn-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-      button {
-        flex: 1;
-        min-width: 68px;
-        padding: 7px 10px;
-        font-size: 12px;
-        font-weight: 500;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: #1b2230;
-        color: var(--text);
-        cursor: pointer;
-        transition: border-color 0.12s, background 0.12s;
-      }
-      button:hover { border-color: #46536b; background: #232c3d; }
-      button.active {
-        border-color: var(--accent);
-        background: var(--accent-soft);
-        color: #bae6fd;
-      }
-      button.warn {
-        border-color: rgba(245, 158, 11, 0.45);
-        color: #fde68a;
-      }
-      button.warn:hover { background: var(--warn-soft); }
-      .section-label {
-        font-size: 11px;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--muted);
-      }
-      .slider-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      .slider-row label {
-        min-width: 58px;
-        font-size: 13px;
-        color: var(--text);
-      }
-      .slider-row input[type="range"] {
-        flex: 1;
-        accent-color: var(--accent);
-      }
-      .slider-row .value {
-        min-width: 36px;
-        text-align: right;
-        font-size: 13px;
-        font-variant-numeric: tabular-nums;
-        color: var(--muted);
-      }
-      .results {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .prediction {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-      .prediction-header {
-        display: flex;
-        justify-content: space-between;
-        font-size: 13px;
-      }
-      .prediction .prob {
-        font-variant-numeric: tabular-nums;
-        color: var(--muted);
-      }
-      .bar-track {
-        height: 6px;
-        background: #0d1118;
-        border-radius: 999px;
-        overflow: hidden;
-      }
-      .bar-fill {
-        height: 100%;
-        background: linear-gradient(90deg, #0284c7, #38bdf8);
-        border-radius: 999px;
-      }
-      .ablation {
-        padding: 9px 10px;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        background: #0f141d;
-        font-size: 12px;
-        color: var(--muted);
-        line-height: 1.4;
-      }
-      .ablation.active-drop {
-        border-color: rgba(245, 158, 11, 0.55);
-        background: var(--warn-soft);
-        color: #fef3c7;
-      }
-      .telemetry {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-      }
-      .metric {
-        background: #0f141d;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 8px 10px;
-      }
-      .metric .k {
-        font-size: 10px;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        color: var(--muted);
-      }
-      .metric .v {
-        margin-top: 2px;
-        font-size: 12px;
-        font-weight: 500;
-        font-variant-numeric: tabular-nums;
-        word-break: break-word;
-      }
-      .status {
-        font-size: 12px;
-        color: var(--muted);
-      }
-      .bench-card {
-        background: #0f141d;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 10px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .bench-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        font-size: 11px;
-        color: var(--muted);
-      }
-      .legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        font-variant-numeric: tabular-nums;
-      }
-      .swatch {
-        width: 10px;
-        height: 3px;
-        border-radius: 2px;
-        display: inline-block;
-      }
-      .patch-hint {
-        font-size: 11px;
-        color: var(--muted);
-      }
-      #deletionChart {
-        width: 100%;
-        height: auto;
-        display: block;
-      }
-      footer {
-        border-top: 1px solid var(--border);
-        padding-top: 10px;
-        font-size: 11px;
-        color: var(--muted);
-        line-height: 1.5;
-      }
-      footer a { color: #7dd3fc; text-decoration: none; }
-      footer a:hover { text-decoration: underline; }
-    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="styles.css">
     <script defer src="main.js" type="module"></script>
   </head>
   <body>
-    <div class="app">
-      <header>
-        <h1>ViT Attention Lab · WebGPU Compute</h1>
-        <span class="subtitle">DeiT-Tiny (12 layers · 3 heads · 197 tokens) running locally in WGSL shaders</span>
+    <div class="workstation">
+      <!-- TOP INSTRUMENT BAR -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.2"/>
+              <rect x="14" y="3" width="7" height="7" rx="1.2"/>
+              <rect x="3" y="14" width="7" height="7" rx="1.2"/>
+              <rect x="14" y="14" width="7" height="7" rx="1.2" fill="rgba(56,189,248,0.28)"/>
+            </svg>
+          </div>
+          <div class="brand-title-wrap">
+            <h1 class="brand-title">ViT Attention Lab</h1>
+            <span class="brand-badge">
+              <span class="status-dot" id="headerDot"></span>
+              WebGPU Compute
+            </span>
+          </div>
+        </div>
+
+        <div class="topbar-meta">
+          <span class="meta-pill"><strong>DeiT-Tiny</strong></span>
+          <span class="meta-pill"><strong>12</strong> Layers</span>
+          <span class="meta-pill"><strong>3</strong> Heads</span>
+          <span class="meta-pill"><strong>197</strong> Tokens</span>
+          <span class="meta-pill local" id="localPill">Local Inference</span>
+        </div>
       </header>
 
-      <div class="grid">
-        <div class="panel">
-          <div class="drop-zone" id="dropZone">
+      <!-- TWO-COLUMN RESEARCH WORKSPACE -->
+      <main class="workspace-grid">
+        <!-- LEFT PANEL: VISUAL INTELLIGENCE STUDIO -->
+        <section class="panel studio-panel" aria-label="Visual Intelligence Studio">
+          <div class="panel-header">
+            <span class="section-label">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/></svg>
+              Visual Inspection Viewport
+            </span>
+            <span class="coord-readout" id="coordReadout">224×224 · 14×14 grid</span>
+          </div>
+
+          <div class="viewport-frame" id="dropZone">
             <canvas id="canvas"></canvas>
-            <div class="drop-overlay">Drop image to classify</div>
+            <div class="grid-overlay" aria-hidden="true"></div>
+            <div class="mask-boxes-layer" id="maskLayer" aria-hidden="true"></div>
+            <div class="patch-highlight" id="hoverHighlight" aria-hidden="true"></div>
+            <div class="patch-highlight selected" id="selectedHighlight" style="display:none" aria-hidden="true"></div>
+            <div class="scan-line" aria-hidden="true"></div>
+            <div class="reticle tl" aria-hidden="true"></div>
+            <div class="reticle tr" aria-hidden="true"></div>
+            <div class="reticle bl" aria-hidden="true"></div>
+            <div class="reticle br" aria-hidden="true"></div>
+            <div class="drop-overlay">DROP IMAGE TO CLASSIFY</div>
           </div>
 
-          <div class="section-label">Sample Images</div>
-          <div class="btn-row" id="sampleImages">
-            <button data-img="golden-retriever.jpg">Dog</button>
-            <button data-img="tabby-cat.jpg">Cat</button>
-            <button data-img="macaw.jpg">Parrot</button>
-            <button data-img="sunflower.jpg">Flower</button>
-          </div>
-
-          <div class="btn-row">
-            <button id="uploadBtn">Upload Image</button>
-            <button id="patchInspectBtn">Patch Mode</button>
-            <button id="occludeToggleBtn">Mask Mode</button>
-            <button id="occludePeakBtn" class="warn">Occlude Peak</button>
-            <button id="resetBtn">Reset</button>
-          </div>
-          <div class="patch-hint" id="patchStatus">Query token: CLS (global). Toggle "Patch Mode" and click any patch to inspect token-to-patch attention.</div>
-        </div>
-
-        <div class="panel">
-          <div class="section-label">Attribution Mode</div>
-          <div class="btn-row" id="modeButtons">
-            <button data-mode="head">Single Head</button>
-            <button data-mode="mean">Head Mean</button>
-            <button data-mode="rollout" class="active">Rollout</button>
-          </div>
-
-          <div class="slider-row">
-            <label for="layerSlider">Layer</label>
-            <input type="range" id="layerSlider" min="0" max="11" value="11" step="1">
-            <span class="value" id="layerValue">12</span>
-          </div>
-          <div class="slider-row" id="headRow">
-            <label for="headSlider">Head</label>
-            <input type="range" id="headSlider" min="0" max="2" value="0" step="1">
-            <span class="value" id="headValue">1</span>
-          </div>
-          <div class="slider-row">
-            <label for="alphaSlider">Overlay</label>
-            <input type="range" id="alphaSlider" min="0" max="100" value="60" step="1">
-            <span class="value" id="alphaValue">60%</span>
-          </div>
-
-          <div class="section-label">Top-5 Predictions</div>
-          <div class="results" id="results"></div>
-
-          <div class="ablation" id="ablationStatus">
-            Ablation: baseline (no occluded patches). Click "Occlude Peak" or toggle click-masking.
-          </div>
-
-          <div class="section-label">Compute Telemetry</div>
-          <div class="telemetry">
-            <div class="metric">
-              <div class="k">Inference Latency</div>
-              <div class="v" id="metricLatency">—</div>
-            </div>
-            <div class="metric">
-              <div class="k">Attention Entropy</div>
-              <div class="v" id="metricEntropy">—</div>
-            </div>
-            <div class="metric">
-              <div class="k">Weights (Disk → GPU)</div>
-              <div class="v" id="metricMemory">—</div>
-            </div>
-            <div class="metric">
-              <div class="k">GPU Adapter</div>
-              <div class="v" id="metricAdapter">—</div>
+          <!-- Authentic Viridis Colorbar Scale -->
+          <div class="colorbar-wrap" aria-label="Viridis attention colormap scale">
+            <div class="colorbar"></div>
+            <div class="colorbar-labels">
+              <span>0.00 LOW</span>
+              <span>VIRIDIS · NORMALIZED ATTENTION</span>
+              <span>HIGH 1.00</span>
             </div>
           </div>
 
-          <div class="section-label">Faithfulness Benchmark (Deletion Curve AUC)</div>
+          <!-- Sample Image Thumbnails -->
+          <div class="sample-strip" id="sampleImages">
+            <button type="button" class="sample-card" data-img="golden-retriever.jpg">
+              <img src="../../assets/img/vit-samples/golden-retriever.jpg" alt="Golden retriever sample">
+              <span>Dog</span>
+            </button>
+            <button type="button" class="sample-card" data-img="tabby-cat.jpg">
+              <img src="../../assets/img/vit-samples/tabby-cat.jpg" alt="Tabby cat sample">
+              <span>Cat</span>
+            </button>
+            <button type="button" class="sample-card" data-img="macaw.jpg">
+              <img src="../../assets/img/vit-samples/macaw.jpg" alt="Macaw parrot sample">
+              <span>Parrot</span>
+            </button>
+            <button type="button" class="sample-card" data-img="sunflower.jpg">
+              <img src="../../assets/img/vit-samples/sunflower.jpg" alt="Sunflower sample">
+              <span>Flower</span>
+            </button>
+          </div>
+
+          <!-- Studio Controls -->
+          <div class="action-bar">
+            <button type="button" class="btn" id="uploadBtn" title="Upload an image from disk">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              Upload
+            </button>
+            <button type="button" class="btn" id="patchInspectBtn" title="Click any 16×16 patch to inspect its attention row">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+              Patch
+            </button>
+            <button type="button" class="btn" id="occludeToggleBtn" title="Click image regions to mask them with ImageNet mean gray">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="4 3"/></svg>
+              Mask
+            </button>
+            <button type="button" class="btn amber" id="occludePeakBtn" title="Automatically occlude highest-attention patch">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              Occlude Peak
+            </button>
+            <button type="button" class="btn" id="resetBtn" title="Clear masks and restore CLS token">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+              Reset
+            </button>
+          </div>
+
+          <div class="query-status" id="patchStatus">
+            Query token: CLS (global). Toggle Patch Mode to inspect token-to-patch attention.
+          </div>
+        </section>
+
+        <!-- RIGHT PANEL: MODEL CONTROL CENTER -->
+        <section class="panel console-panel" aria-label="Model Control Center">
+          <div class="panel-header">
+            <span class="section-label">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              Model Instrumentation Console
+            </span>
+            <span class="coord-readout" id="activePassBadge">IDLE</span>
+          </div>
+
+          <!-- Top Split: Controls + Top-5 Predictions -->
+          <div class="console-top-grid">
+            <div class="sub-card">
+              <span class="section-label">Attribution Mode</span>
+              <div class="segmented" id="modeButtons" role="tablist" aria-label="Attention attribution mode">
+                <div class="seg-indicator" id="segIndicator" aria-hidden="true"></div>
+                <button type="button" class="seg-btn" data-mode="head" role="tab">Single Head</button>
+                <button type="button" class="seg-btn" data-mode="mean" role="tab">Head Mean</button>
+                <button type="button" class="seg-btn active" data-mode="rollout" role="tab">Rollout</button>
+              </div>
+
+              <div class="sliders">
+                <div class="slider-row">
+                  <label for="layerSlider">Layer</label>
+                  <input type="range" id="layerSlider" min="0" max="11" value="11" step="1">
+                  <span class="slider-value" id="layerValue">12</span>
+                </div>
+                <div class="slider-row" id="headRow">
+                  <label for="headSlider">Head</label>
+                  <input type="range" id="headSlider" min="0" max="2" value="0" step="1">
+                  <span class="slider-value" id="headValue">1</span>
+                </div>
+                <div class="slider-row">
+                  <label for="alphaSlider">Overlay</label>
+                  <input type="range" id="alphaSlider" min="0" max="100" value="60" step="1">
+                  <span class="slider-value" id="alphaValue">60%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-card">
+              <span class="section-label">Top-5 Predictions</span>
+              <div class="predictions" id="results"></div>
+            </div>
+          </div>
+
+          <!-- Causal Ablation Card -->
+          <div class="ablation-card" id="ablationCard">
+            <div class="ablation-header">
+              <span class="section-label">Causal Occlusion Ablation</span>
+              <span class="ablation-badge" id="ablationBadge">Baseline</span>
+            </div>
+            <div class="ablation-body" id="ablationStatus">
+              No patches occluded. Click "Occlude Peak" or enable Mask Mode to measure causal Top-1 confidence drop.
+            </div>
+          </div>
+
+          <!-- 2x2 Compute Telemetry Matrix -->
+          <div class="telemetry-grid">
+            <div class="tel-card">
+              <div class="tel-top">
+                <span class="tel-label">Inference Latency</span>
+              </div>
+              <div class="tel-flex">
+                <div>
+                  <div class="tel-value" id="metricLatencyLast">—</div>
+                  <div class="tel-sub" id="metricLatencySub">med — · min —</div>
+                </div>
+                <svg class="sparkline-svg" id="latencySparkline" viewBox="0 0 96 28" aria-label="Latency sparkline"></svg>
+              </div>
+            </div>
+
+            <div class="tel-card">
+              <div class="tel-top">
+                <span class="tel-label">Attention Entropy</span>
+              </div>
+              <div class="tel-flex">
+                <div>
+                  <div class="tel-value" id="metricEntropyVal">—</div>
+                  <div class="tel-sub" id="metricEntropyClass">normalized [0..1]</div>
+                </div>
+                <svg width="44" height="44" id="entropyGauge" viewBox="0 0 44 44" aria-label="Entropy radial gauge"></svg>
+              </div>
+            </div>
+
+            <div class="tel-card">
+              <div class="tel-top">
+                <span class="tel-label">Model Memory</span>
+                <span class="tel-sub" id="metricRatio">—</span>
+              </div>
+              <div class="mem-bars" id="memoryBars"></div>
+            </div>
+
+            <div class="tel-card">
+              <div class="tel-top">
+                <span class="tel-label">GPU Adapter</span>
+                <span class="tel-sub" id="metricBackend">WebGPU</span>
+              </div>
+              <div>
+                <div class="tel-value" id="metricAdapter">Detecting…</div>
+                <div class="tel-sub" id="metricAvail">Checking adapter limits</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Faithfulness Benchmark (Signature Component) -->
           <div class="bench-card">
-            <div class="btn-row">
-              <button id="runFaithfulnessBtn" class="warn">Run Faithfulness Benchmark</button>
+            <div class="bench-header">
+              <span class="section-label">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                Faithfulness Benchmark · Deletion Curve AUC
+              </span>
+              <div class="bench-actions">
+                <button type="button" class="btn" id="cancelBenchBtn" style="display:none">Cancel</button>
+                <button type="button" class="btn amber" id="runFaithfulnessBtn">
+                  Run Faithfulness Benchmark
+                </button>
+              </div>
             </div>
-            <svg id="deletionChart" viewBox="0 0 360 135" aria-label="Deletion curve faithfulness chart"></svg>
+
+            <div class="progress-track" id="benchProgressTrack">
+              <div class="progress-fill" id="benchProgressFill"></div>
+            </div>
+
+            <div class="chart-wrap">
+              <svg id="deletionChart" viewBox="0 0 540 165" aria-label="Deletion curve faithfulness chart"></svg>
+              <div class="chart-empty" id="chartEmpty">
+                Ready · Runs live GPU passes at 0% / 20% / 40% / 60% / 80% masked patches across 4 attribution methods.
+              </div>
+              <div class="chart-tooltip" id="chartTooltip"></div>
+            </div>
+
             <div class="bench-legend" id="benchLegend">
-              <span>Click above to compare Single Head vs. Head Mean vs. Rollout vs. Random (lower AUC = more faithful).</span>
+              <span>Lower deletion AUC indicates faster confidence collapse when top-ranked patches are removed.</span>
             </div>
           </div>
+        </section>
+      </main>
 
-          <div class="status" id="status">Loading model weights...</div>
-        </div>
-      </div>
-
-      <footer>
-        Upstream WebGPU DeiT-Tiny engine &amp; shaders adapted from
-        <a href="https://github.com/lyonsno/webgpu-vit-attention" target="_blank" rel="noreferrer">lyonsno/webgpu-vit-attention</a>
-        (BSD-3-Clause License). Extensions: Attention Rollout (Abnar &amp; Zuidema, 2020), head-averaged attribution,
-        Shannon entropy readout, causal patch occlusion ablation, and latency/memory telemetry.
+      <!-- BOTTOM STATUS & ATTRIBUTION BAR -->
+      <footer class="statusbar">
+        <span class="mono" id="status">Loading quantized DeiT-Tiny weights…</span>
+        <span>
+          Upstream engine:
+          <a href="https://github.com/lyonsno/webgpu-vit-attention" target="_blank" rel="noreferrer">lyonsno/webgpu-vit-attention</a>
+          (BSD-3-Clause) · Extensions: O(L·N²) Rollout, Entropy, Patch Inspector, Causal Occlusion &amp; Faithfulness AUC
+        </span>
       </footer>
     </div>
   </body>
