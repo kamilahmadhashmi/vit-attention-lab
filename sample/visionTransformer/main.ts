@@ -22,9 +22,14 @@ import {
   type AttentionConfig,
   extractSingleHeadCLS,
   computeHeadMeanCLS,
+  extractTokenAttention,
+  computeTokenHeadMean,
   computeAttentionRollout,
   computeAttentionEntropy,
   findTopAttentionPatch,
+  rankPatchesDescending,
+  computeDeletionAUC,
+  seededShuffle,
   summarizeLatencies,
 } from './attentionAnalysis';
 
@@ -49,9 +54,14 @@ const headValue = document.querySelector('#headValue') as HTMLSpanElement;
 const alphaValue = document.querySelector('#alphaValue') as HTMLSpanElement;
 const modeButtons = document.querySelector('#modeButtons') as HTMLDivElement;
 const occludeToggleBtn = document.querySelector('#occludeToggleBtn') as HTMLButtonElement;
+const patchInspectBtn = document.querySelector('#patchInspectBtn') as HTMLButtonElement;
 const occludePeakBtn = document.querySelector('#occludePeakBtn') as HTMLButtonElement;
 const resetBtn = document.querySelector('#resetBtn') as HTMLButtonElement;
 const uploadBtn = document.querySelector('#uploadBtn') as HTMLButtonElement;
+const runFaithfulnessBtn = document.querySelector('#runFaithfulnessBtn') as HTMLButtonElement;
+const deletionChart = document.querySelector('#deletionChart') as unknown as SVGSVGElement;
+const benchLegend = document.querySelector('#benchLegend') as HTMLDivElement;
+const patchStatusDiv = document.querySelector('#patchStatus') as HTMLDivElement;
 const resultsDiv = document.querySelector('#results') as HTMLDivElement;
 const ablationDiv = document.querySelector('#ablationStatus') as HTMLDivElement;
 const statusDiv = document.querySelector('#status') as HTMLDivElement;
@@ -100,7 +110,8 @@ let modelReady = false;
 let currentAttnWeights: Float32Array | null = null;
 let currentMode: AttentionMode = 'rollout';
 let currentGrid: Float32Array | null = null;
-let isOccludeMode = false;
+let interactionMode: 'upload' | 'mask' | 'patch' = 'upload';
+let selectedQueryToken = 0; // 0 = CLS, 1..196 = spatial patch token
 
 // Source image cache (pre-cropped 224x224 canvas) for non-destructive occlusion
 const sourceCanvas = document.createElement('canvas');
@@ -203,13 +214,30 @@ function updateVisualization() {
 
   let grid: Float32Array;
   if (currentMode === 'head') {
-    grid = extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head);
+    grid = selectedQueryToken === 0
+      ? extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head)
+      : extractTokenAttention(currentAttnWeights, ATTN_CFG, layer, head, selectedQueryToken);
   } else if (currentMode === 'mean') {
-    grid = computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer);
+    grid = selectedQueryToken === 0
+      ? computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer)
+      : computeTokenHeadMean(currentAttnWeights, ATTN_CFG, layer, selectedQueryToken);
   } else {
     grid = computeAttentionRollout(currentAttnWeights, ATTN_CFG, layer, 0.5);
   }
   currentGrid = grid;
+
+  if (selectedQueryToken === 0 || currentMode === 'rollout') {
+    patchStatusDiv.textContent =
+      currentMode === 'rollout'
+        ? 'Query token: CLS (Rollout propagates across layers 1→L).'
+        : 'Query token: CLS (global). Toggle "Patch Mode" and click any patch to inspect token-to-patch attention.';
+  } else {
+    const pIdx = selectedQueryToken - 1;
+    const pr = Math.floor(pIdx / GRID_SIZE);
+    const pc = pIdx % GRID_SIZE;
+    patchStatusDiv.textContent =
+      `Query token: patch (${pr}, ${pc}) [idx ${pIdx}] → showing where this patch attends in layer ${layer + 1}.`;
+  }
 
   const entropy = computeAttentionEntropy(grid);
   const focusLabel =
@@ -357,12 +385,26 @@ alphaSlider.addEventListener('input', () => {
   }
 });
 
-// --- Occlusion controls ---
+// --- Interaction mode helpers (upload vs. mask vs. patch inspect) ---
+function setInteractionMode(mode: 'upload' | 'mask' | 'patch') {
+  interactionMode = mode;
+  occludeToggleBtn.classList.toggle('active', mode === 'mask');
+  patchInspectBtn.classList.toggle('active', mode === 'patch');
+  occludeToggleBtn.textContent = mode === 'mask' ? 'Mask Mode: ON' : 'Mask Mode';
+  patchInspectBtn.textContent = mode === 'patch' ? 'Patch Mode: ON' : 'Patch Mode';
+  canvas.style.cursor = mode === 'upload' ? 'pointer' : 'crosshair';
+}
+
 occludeToggleBtn.addEventListener('click', () => {
-  isOccludeMode = !isOccludeMode;
-  occludeToggleBtn.classList.toggle('active', isOccludeMode);
-  occludeToggleBtn.textContent = isOccludeMode ? 'Masking: ON' : 'Click to Mask';
-  canvas.style.cursor = isOccludeMode ? 'crosshair' : 'pointer';
+  setInteractionMode(interactionMode === 'mask' ? 'upload' : 'mask');
+});
+
+patchInspectBtn.addEventListener('click', () => {
+  const next = interactionMode === 'patch' ? 'upload' : 'patch';
+  setInteractionMode(next);
+  if (next === 'patch' && currentMode === 'rollout') {
+    setMode('mean');
+  }
 });
 
 occludePeakBtn.addEventListener('click', async () => {
@@ -381,7 +423,204 @@ occludePeakBtn.addEventListener('click', async () => {
 resetBtn.addEventListener('click', async () => {
   if (!hasSourceImage) return;
   occlusionMasks = [];
+  selectedQueryToken = 0;
   await runInferenceOnCurrentSource(true);
+});
+
+// --- Deletion Curve Faithfulness Benchmark ---
+function softmaxProbAtIndex(logits: Float32Array, targetIdx: number): number {
+  let maxLogit = -Infinity;
+  for (let i = 0; i < logits.length; i++) {
+    if (logits[i] > maxLogit) maxLogit = logits[i];
+  }
+  let sum = 0;
+  for (let i = 0; i < logits.length; i++) {
+    sum += Math.exp(logits[i] - maxLogit);
+  }
+  return Math.exp(logits[targetIdx] - maxLogit) / sum;
+}
+
+function buildNormalizedFromPatches(maskedPatchIndices: number[]): Float32Array {
+  const tmpCanvas = document.createElement('canvas');
+  tmpCanvas.width = C.imgSize;
+  tmpCanvas.height = C.imgSize;
+  const ctx = tmpCanvas.getContext('2d')!;
+  ctx.drawImage(sourceCanvas, 0, 0);
+
+  if (maskedPatchIndices.length > 0) {
+    ctx.fillStyle = 'rgb(124, 116, 104)';
+    for (const idx of maskedPatchIndices) {
+      const r = Math.floor(idx / GRID_SIZE);
+      const c = idx % GRID_SIZE;
+      ctx.fillRect(c * C.patchSize, r * C.patchSize, C.patchSize, C.patchSize);
+    }
+  }
+
+  const rgba = ctx.getImageData(0, 0, C.imgSize, C.imgSize).data;
+  const mean = [0.485, 0.456, 0.406];
+  const std = [0.229, 0.224, 0.225];
+  const normalized = new Float32Array(C.imgSize * C.imgSize * C.channels);
+  for (let i = 0; i < C.imgSize * C.imgSize; i++) {
+    for (let c = 0; c < 3; c++) {
+      normalized[i * 3 + c] = (rgba[i * 4 + c] / 255.0 - mean[c]) / std[c];
+    }
+  }
+  return normalized;
+}
+
+interface CurveSeries {
+  name: string;
+  color: string;
+  probs: number[];
+  auc: number;
+}
+
+function renderDeletionChart(fractions: number[], series: CurveSeries[]) {
+  const ns = 'http://www.w3.org/2000/svg';
+  deletionChart.replaceChildren();
+
+  const W = 360;
+  const H = 135;
+  const padL = 32;
+  const padR = 10;
+  const padT = 10;
+  const padB = 22;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const mk = (tag: string, attrs: Record<string, string>) => {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+
+  // Grid lines & axes
+  for (const frac of [0, 0.5, 1]) {
+    const y = padT + (1 - frac) * plotH;
+    deletionChart.appendChild(
+      mk('line', {
+        x1: String(padL),
+        y1: String(y),
+        x2: String(padL + plotW),
+        y2: String(y),
+        stroke: '#252c3b',
+        'stroke-width': '1',
+      })
+    );
+    const label = mk('text', {
+      x: String(padL - 5),
+      y: String(y + 3),
+      fill: '#8b95a8',
+      'font-size': '9',
+      'text-anchor': 'end',
+    });
+    label.textContent = `${Math.round(frac * 100)}%`;
+    deletionChart.appendChild(label);
+  }
+
+  for (const f of fractions) {
+    const x = padL + f * plotW;
+    const label = mk('text', {
+      x: String(x),
+      y: String(H - 6),
+      fill: '#8b95a8',
+      'font-size': '9',
+      'text-anchor': 'middle',
+    });
+    label.textContent = `${Math.round(f * 100)}%`;
+    deletionChart.appendChild(label);
+  }
+
+  // Series lines
+  for (const s of series) {
+    const points = fractions
+      .map((f, i) => `${(padL + f * plotW).toFixed(1)},${(padT + (1 - s.probs[i]) * plotH).toFixed(1)}`)
+      .join(' ');
+    deletionChart.appendChild(
+      mk('polyline', {
+        fill: 'none',
+        stroke: s.color,
+        'stroke-width': '2',
+        points,
+      })
+    );
+  }
+
+  // Legend sorted by AUC (lowest = most faithful)
+  benchLegend.replaceChildren();
+  const sorted = [...series].sort((a, b) => a.auc - b.auc);
+  for (const s of sorted) {
+    const item = document.createElement('span');
+    item.className = 'legend-item';
+    const swatch = document.createElement('span');
+    swatch.className = 'swatch';
+    swatch.style.background = s.color;
+    const txt = document.createElement('span');
+    txt.textContent = `${s.name}: AUC ${s.auc.toFixed(3)}`;
+    item.append(swatch, txt);
+    benchLegend.appendChild(item);
+  }
+}
+
+runFaithfulnessBtn.addEventListener('click', async () => {
+  if (isRunning || !modelReady || !hasSourceImage || !currentAttnWeights || !baselineTop) return;
+  isRunning = true;
+  runFaithfulnessBtn.disabled = true;
+  try {
+    const layer = parseInt(layerSlider.value, 10);
+    const head = parseInt(headSlider.value, 10);
+    const targetIdx = baselineTop.index;
+    const fractions = [0, 0.2, 0.4, 0.6, 0.8];
+
+    const methods: Array<{ name: string; color: string; order: number[] }> = [
+      {
+        name: 'Single Head',
+        color: '#a78bfa',
+        order: rankPatchesDescending(extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head)),
+      },
+      {
+        name: 'Head Mean',
+        color: '#38bdf8',
+        order: rankPatchesDescending(computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer)),
+      },
+      {
+        name: 'Rollout',
+        color: '#34d399',
+        order: rankPatchesDescending(computeAttentionRollout(currentAttnWeights, ATTN_CFG, layer, 0.5)),
+      },
+      {
+        name: 'Random',
+        color: '#94a3b8',
+        order: seededShuffle(C.numPatches, 1337),
+      },
+    ];
+
+    const series: CurveSeries[] = [];
+    for (const m of methods) {
+      const probs: number[] = [baselineTop.probability];
+      for (let i = 1; i < fractions.length; i++) {
+        const k = Math.round(fractions[i] * C.numPatches);
+        statusDiv.textContent = `Benchmarking ${m.name} (${Math.round(fractions[i] * 100)}% masked)...`;
+        const norm = buildNormalizedFromPatches(m.order.slice(0, k));
+        inference.uploadImage(norm);
+        const { logits } = await inference.run();
+        probs.push(softmaxProbAtIndex(logits, targetIdx));
+      }
+      series.push({
+        name: m.name,
+        color: m.color,
+        probs,
+        auc: computeDeletionAUC(fractions, probs),
+      });
+    }
+
+    renderDeletionChart(fractions, series);
+    const winner = [...series].sort((a, b) => a.auc - b.auc)[0];
+    statusDiv.textContent = `Faithfulness complete · Most faithful: ${winner.name} (AUC ${winner.auc.toFixed(3)})`;
+  } finally {
+    isRunning = false;
+    runFaithfulnessBtn.disabled = false;
+  }
 });
 
 // --- File upload / Drag & drop ---
@@ -408,7 +647,7 @@ function triggerFilePicker() {
 uploadBtn.addEventListener('click', triggerFilePicker);
 
 canvas.addEventListener('click', async (e) => {
-  if (!isOccludeMode) {
+  if (interactionMode === 'upload') {
     triggerFilePicker();
     return;
   }
@@ -416,6 +655,20 @@ canvas.addEventListener('click', async (e) => {
   const rect = canvas.getBoundingClientRect();
   const px = ((e.clientX - rect.left) / rect.width) * C.imgSize;
   const py = ((e.clientY - rect.top) / rect.height) * C.imgSize;
+
+  if (interactionMode === 'patch') {
+    const col = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(px / C.patchSize)));
+    const row = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(py / C.patchSize)));
+    selectedQueryToken = 1 + row * GRID_SIZE + col; // token 0 is CLS
+    if (currentMode === 'rollout') {
+      setMode('mean');
+    } else {
+      updateVisualization();
+    }
+    return;
+  }
+
+  // Mask mode
   const boxSize = C.patchSize * 2;
   const x = Math.max(0, Math.min(C.imgSize - boxSize, Math.round(px - boxSize / 2)));
   const y = Math.max(0, Math.min(C.imgSize - boxSize, Math.round(py - boxSize / 2)));

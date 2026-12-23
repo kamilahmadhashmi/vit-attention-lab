@@ -4,9 +4,14 @@ import assert from 'node:assert/strict';
 import {
   extractSingleHeadCLS,
   computeHeadMeanCLS,
+  extractTokenAttention,
+  computeTokenHeadMean,
   computeAttentionRollout,
   computeAttentionEntropy,
   findTopAttentionPatch,
+  rankPatchesDescending,
+  computeDeletionAUC,
+  seededShuffle,
   summarizeLatencies,
 } from '../sample/visionTransformer/attentionAnalysis.ts';
 
@@ -141,4 +146,50 @@ test('summarizeLatencies computes exact stats', () => {
   assert.equal(stats.minMs, 50);
   assert.equal(stats.medianMs, 80);
   assert.equal(stats.p95Ms, 100);
+});
+
+test('extractTokenAttention reads arbitrary query token row', () => {
+  const cfg = { numLayers: 1, numHeads: 1, numTokens: 5, gridSize: 2 };
+  const attn = new Float32Array(25);
+  // Row 3 (patch 2): [0.05, 0.1, 0.2, 0.4, 0.25]
+  const rowBase = 3 * 5;
+  attn[rowBase + 0] = 0.05;
+  attn[rowBase + 1] = 0.1;
+  attn[rowBase + 2] = 0.2;
+  attn[rowBase + 3] = 0.4;
+  attn[rowBase + 4] = 0.25;
+  const out = extractTokenAttention(attn, cfg, 0, 0, 3);
+  assert.equal(out.length, 4);
+  assert.ok(Math.abs(out[0] - 0.1) < 1e-6);
+  assert.ok(Math.abs(out[2] - 0.4) < 1e-6);
+});
+
+test('computeTokenHeadMean averages query token row across heads', () => {
+  const cfg = { numLayers: 1, numHeads: 2, numTokens: 4, gridSize: 1 };
+  const attn = new Float32Array(2 * 16);
+  // Head 0 row 2: [0, 0.2, 0.4, 0.6], Head 1 row 2: [0, 0.6, 0.2, 0.2]
+  attn[2 * 4 + 1] = 0.2; attn[2 * 4 + 2] = 0.4; attn[2 * 4 + 3] = 0.6;
+  attn[16 + 2 * 4 + 1] = 0.6; attn[16 + 2 * 4 + 2] = 0.2; attn[16 + 2 * 4 + 3] = 0.2;
+  const out = computeTokenHeadMean(attn, cfg, 0, 2);
+  assert.ok(Math.abs(out[0] - 0.4) < 1e-6);
+  assert.ok(Math.abs(out[1] - 0.3) < 1e-6);
+  assert.ok(Math.abs(out[2] - 0.4) < 1e-6);
+});
+
+test('rankPatchesDescending and computeDeletionAUC are exact', () => {
+  const scores = new Float32Array([0.1, 0.9, 0.4, 0.6]);
+  assert.deepEqual(rankPatchesDescending(scores), [1, 3, 2, 0]);
+  // Constant curve y=0.5 over [0, 0.5, 1] -> AUC = 0.5
+  assert.ok(Math.abs(computeDeletionAUC([0, 0.5, 1], [0.5, 0.5, 0.5]) - 0.5) < 1e-6);
+  // Linear decay from 1 -> 0 -> AUC = 0.5
+  assert.ok(Math.abs(computeDeletionAUC([0, 0.5, 1], [1.0, 0.5, 0.0]) - 0.5) < 1e-6);
+  // Fast drop [1, 0, 0] -> AUC = 0.25
+  assert.ok(Math.abs(computeDeletionAUC([0, 0.5, 1], [1.0, 0.0, 0.0]) - 0.25) < 1e-6);
+});
+
+test('seededShuffle is deterministic and preserves all indices', () => {
+  const a = seededShuffle(20, 42);
+  const b = seededShuffle(20, 42);
+  assert.deepEqual(a, b);
+  assert.deepEqual([...a].sort((x, y) => x - y), Array.from({ length: 20 }, (_, i) => i));
 });

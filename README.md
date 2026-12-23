@@ -73,10 +73,10 @@ Open `http://localhost:8080/sample/visionTransformer/`.
 ---
 
 ## Roadmap
+- [x] **Deletion Curve Faithfulness AUC** comparing Single Head vs. Head Mean vs. Rollout vs. Random baseline
+- [x] **Patch-to-Patch attention explorer** (click any of the 196 patches to inspect its token attention row)
 - [ ] **On-GPU INT8 dequantization** inside `mlp.wgsl` (cut GPU weight memory from `21.8 MB` → `~5.8 MB`)
 - [ ] **Shared-memory tiled matmul** (`var<workgroup>`) + WebGPU `timestamp-query` profiling
-- [ ] **Deletion Curve Faithfulness AUC** comparing Single Head vs. Head Mean vs. Rollout
-- [ ] **Patch-to-Patch attention explorer** (hover/click any of the 196 patches)
 
 ---
 

@@ -199,6 +199,100 @@ export function findTopAttentionPatch(
 }
 
 /**
+ * Extract spatial attention weights FROM any query token `queryToken` (0 = CLS,
+ * 1..196 = spatial patch) to all spatial patches (1..196) for a single (layer, head).
+ */
+export function extractTokenAttention(
+  attnWeights: Float32Array,
+  cfg: AttentionConfig,
+  layer: number,
+  head: number,
+  queryToken: number
+): Float32Array {
+  const N = cfg.numTokens;
+  const numPatches = N - 1;
+  const clampedToken = Math.max(0, Math.min(N - 1, queryToken));
+  const offset = (layer * cfg.numHeads + head) * N * N + clampedToken * N;
+  const out = new Float32Array(numPatches);
+  for (let i = 0; i < numPatches; i++) {
+    out[i] = attnWeights[offset + i + 1]; // skip CLS column at index 0
+  }
+  return out;
+}
+
+/**
+ * Average spatial attention FROM any query token across all heads in a layer.
+ */
+export function computeTokenHeadMean(
+  attnWeights: Float32Array,
+  cfg: AttentionConfig,
+  layer: number,
+  queryToken: number
+): Float32Array {
+  const N = cfg.numTokens;
+  const numPatches = N - 1;
+  const clampedToken = Math.max(0, Math.min(N - 1, queryToken));
+  const out = new Float32Array(numPatches);
+  for (let h = 0; h < cfg.numHeads; h++) {
+    const offset = (layer * cfg.numHeads + h) * N * N + clampedToken * N;
+    for (let i = 0; i < numPatches; i++) {
+      out[i] += attnWeights[offset + i + 1];
+    }
+  }
+  const inv = 1 / cfg.numHeads;
+  for (let i = 0; i < numPatches; i++) {
+    out[i] *= inv;
+  }
+  return out;
+}
+
+/**
+ * Return patch indices (0..numPatches-1) sorted from highest to lowest attribution.
+ */
+export function rankPatchesDescending(scores: Float32Array): number[] {
+  const indices = Array.from({ length: scores.length }, (_, i) => i);
+  indices.sort((a, b) => scores[b] - scores[a]);
+  return indices;
+}
+
+/**
+ * Compute normalized trapezoidal Area Under the Curve (AUC) for a deletion curve
+ * sampled at ascending fractions x in [0, 1] with probabilities y.
+ * Lower deletion AUC indicates a more faithful attribution map (removing
+ * high-importance patches causes confidence to collapse faster).
+ */
+export function computeDeletionAUC(
+  fractions: number[],
+  probs: number[]
+): number {
+  if (fractions.length < 2 || fractions.length !== probs.length) return 0;
+  let area = 0;
+  for (let i = 1; i < fractions.length; i++) {
+    const dx = fractions[i] - fractions[i - 1];
+    area += 0.5 * (probs[i - 1] + probs[i]) * dx;
+  }
+  const span = fractions[fractions.length - 1] - fractions[0];
+  return span > 0 ? area / span : 0;
+}
+
+/**
+ * Deterministic Fisher-Yates shuffle using a linear congruential generator (LCG)
+ * so the Random deletion baseline is reproducible across runs.
+ */
+export function seededShuffle(length: number, seed = 1337): number[] {
+  const arr = Array.from({ length }, (_, i) => i);
+  let state = seed >>> 0;
+  for (let i = length - 1; i > 0; i--) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const j = state % (i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
  * Compute a quick running summary for latency telemetry.
  */
 export function summarizeLatencies(samples: number[]): {

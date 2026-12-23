@@ -229,6 +229,43 @@
         font-size: 12px;
         color: var(--muted);
       }
+      .bench-card {
+        background: #0f141d;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .bench-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-variant-numeric: tabular-nums;
+      }
+      .swatch {
+        width: 10px;
+        height: 3px;
+        border-radius: 2px;
+        display: inline-block;
+      }
+      .patch-hint {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      #deletionChart {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
       footer {
         border-top: 1px solid var(--border);
         padding-top: 10px;
@@ -265,10 +302,12 @@
 
           <div class="btn-row">
             <button id="uploadBtn">Upload Image</button>
-            <button id="occludeToggleBtn">Click to Mask</button>
+            <button id="patchInspectBtn">Patch Mode</button>
+            <button id="occludeToggleBtn">Mask Mode</button>
             <button id="occludePeakBtn" class="warn">Occlude Peak</button>
             <button id="resetBtn">Reset</button>
           </div>
+          <div class="patch-hint" id="patchStatus">Query token: CLS (global). Toggle "Patch Mode" and click any patch to inspect token-to-patch attention.</div>
         </div>
 
         <div class="panel">
@@ -319,6 +358,17 @@
             <div class="metric">
               <div class="k">GPU Adapter</div>
               <div class="v" id="metricAdapter">—</div>
+            </div>
+          </div>
+
+          <div class="section-label">Faithfulness Benchmark (Deletion Curve AUC)</div>
+          <div class="bench-card">
+            <div class="btn-row">
+              <button id="runFaithfulnessBtn" class="warn">Run Faithfulness Benchmark</button>
+            </div>
+            <svg id="deletionChart" viewBox="0 0 360 135" aria-label="Deletion curve faithfulness chart"></svg>
+            <div class="bench-legend" id="benchLegend">
+              <span>Click above to compare Single Head vs. Head Mean vs. Rollout vs. Random (lower AUC = more faithful).</span>
             </div>
           </div>
 
