@@ -1,13 +1,13 @@
-// Vision Transformer (DeiT-Tiny) — WebGPU Compute Inference + Attention Lab
+// ViT Attention Lab — WebGPU Optical Bench Controller
 //
 // Upstream baseline: lyonsno/webgpu-vit-attention (BSD-3-Clause License).
-// Original extensions:
-//   1. Attention mode switching: Single Head, Head Mean, and O(L*N^2) Attention Rollout
-//   2. Normalized Shannon entropy readout + radial gauge
-//   3. Interactive Patch-to-Patch attention explorer with live coordinate reticle
-//   4. Causal patch occlusion ablation (click-to-mask + auto peak masking, Δpp)
-//   5. Progressive Deletion Curve Faithfulness AUC benchmark with interactive SVG chart
-//   6. Real-time latency sparkline, INT8->FP32 memory bars, and GPU adapter telemetry
+// Extensions:
+//   - Single Head, Head Mean, and O(L*N^2) Attention Rollout
+//   - Clickable 12-Layer Entropy Filmstrip (L1..L12)
+//   - Patch-to-Patch attention explorer with coordinate rulers & reticle HUD
+//   - Causal patch occlusion ablation (Δpp warning)
+//   - Progressive Deletion Curve Faithfulness AUC benchmark + interactive SVG chart
+//   - Raycast-style Ctrl+K / Cmd+K Command Palette + Telemetry JSON export
 
 import {
   quitIfAdapterNotAvailable,
@@ -26,6 +26,7 @@ import {
   computeTokenHeadMean,
   computeAttentionRollout,
   computeAttentionEntropy,
+  computeLayerEntropyProfile,
   findTopAttentionPatch,
   rankPatchesDescending,
   computeDeletionAUC,
@@ -38,7 +39,14 @@ import {
   renderEntropyGauge,
   renderMemoryBars,
   renderDeletionChart,
+  renderLayerEntropyStrip,
 } from './uiComponents';
+import {
+  initSpotlightSurfaces,
+  initMagneticButtons,
+  playDecodeReveal,
+} from './opticalFX';
+import { CommandPalette, type PaletteCommand } from './commandPalette';
 
 const C = DEIT_CONFIG;
 const GRID_SIZE = C.imgSize / C.patchSize; // 14
@@ -49,15 +57,34 @@ const ATTN_CFG: AttentionConfig = {
   gridSize: GRID_SIZE,
 };
 
+// Build coordinate ruler ticks (0..13)
+const rulerTop = document.querySelector('#rulerTop') as HTMLDivElement;
+const rulerLeft = document.querySelector('#rulerLeft') as HTMLDivElement;
+for (let i = 0; i < GRID_SIZE; i++) {
+  const t = document.createElement('span');
+  t.textContent = i % 2 === 0 ? String(i) : '·';
+  rulerTop.appendChild(t);
+  const l = document.createElement('span');
+  l.textContent = i % 2 === 0 ? String(i) : '·';
+  rulerLeft.appendChild(l);
+}
+
+// Initialize optical motion layer
+playDecodeReveal(document.querySelector('#brandTitle'));
+initSpotlightSurfaces();
+initMagneticButtons();
+
 // DOM references
 const canvas = document.querySelector('#canvas') as HTMLCanvasElement;
 const dropZone = document.querySelector('#dropZone') as HTMLDivElement;
 const hoverHighlight = document.querySelector('#hoverHighlight') as HTMLDivElement;
 const selectedHighlight = document.querySelector('#selectedHighlight') as HTMLDivElement;
 const maskLayer = document.querySelector('#maskLayer') as HTMLDivElement;
+const viewportHud = document.querySelector('#viewportHud') as HTMLDivElement;
 const coordReadout = document.querySelector('#coordReadout') as HTMLSpanElement;
 const headerDot = document.querySelector('#headerDot') as HTMLSpanElement;
 const activePassBadge = document.querySelector('#activePassBadge') as HTMLSpanElement;
+const cmdTriggerBtn = document.querySelector('#cmdTriggerBtn') as HTMLButtonElement;
 
 const layerSlider = document.querySelector('#layerSlider') as HTMLInputElement;
 const headSlider = document.querySelector('#headSlider') as HTMLInputElement;
@@ -69,6 +96,7 @@ const alphaValue = document.querySelector('#alphaValue') as HTMLSpanElement;
 
 const modeButtons = document.querySelector('#modeButtons') as HTMLDivElement;
 const segIndicator = document.querySelector('#segIndicator') as HTMLDivElement;
+const layerFilmstrip = document.querySelector('#layerFilmstrip') as HTMLDivElement;
 
 const patchInspectBtn = document.querySelector('#patchInspectBtn') as HTMLButtonElement;
 const occludeToggleBtn = document.querySelector('#occludeToggleBtn') as HTMLButtonElement;
@@ -104,7 +132,6 @@ const chartEmpty = document.querySelector('#chartEmpty') as HTMLDivElement;
 const chartTooltip = document.querySelector('#chartTooltip') as HTMLDivElement;
 const benchLegend = document.querySelector('#benchLegend') as HTMLDivElement;
 
-// Sync slider CSS fill progress
 function syncSliderFill(slider: HTMLInputElement) {
   const min = parseFloat(slider.min);
   const max = parseFloat(slider.max);
@@ -116,7 +143,7 @@ syncSliderFill(layerSlider);
 syncSliderFill(headSlider);
 syncSliderFill(alphaSlider);
 
-// WebGPU adapter initialization
+// WebGPU initialization
 const adapter = await navigator.gpu?.requestAdapter({
   featureLevel: 'compatibility',
 });
@@ -128,18 +155,15 @@ quitIfLimitLessThan(adapter, 'maxComputeInvocationsPerWorkgroup', 256, limits);
 const device = await adapter.requestDevice({ requiredLimits: limits });
 quitIfWebGPUNotAvailableOrMissingFeatures(adapter, device);
 
-// Display real detected adapter telemetry (never hardcoded)
 const adapterInfo = (adapter as GPUAdapter & { info?: GPUAdapterInfo }).info;
-if (adapterInfo) {
-  const parts = [adapterInfo.vendor, adapterInfo.architecture || adapterInfo.description]
-    .filter(Boolean)
-    .map((s) => String(s).toUpperCase());
-  metricAdapter.textContent = parts.length > 0 ? parts.join(' · ') : 'WebGPU Adapter';
-  metricAvail.textContent = adapterInfo.description || 'Compute shader ready';
-} else {
-  metricAdapter.textContent = 'WebGPU Adapter';
-  metricAvail.textContent = 'Compute shader ready';
-}
+const adapterLabel = adapterInfo
+  ? [adapterInfo.vendor, adapterInfo.architecture || adapterInfo.description]
+      .filter(Boolean)
+      .map((s) => String(s).toUpperCase())
+      .join(' · ') || 'WebGPU Adapter'
+  : 'WebGPU Adapter';
+metricAdapter.textContent = adapterLabel;
+metricAvail.textContent = adapterInfo?.description || 'Compute shader ready';
 
 canvas.width = C.imgSize * 2;
 canvas.height = C.imgSize * 2;
@@ -148,20 +172,24 @@ const context = canvas.getContext('webgpu')!;
 const presentationFormat = navigator.gpu.getPreferredCanvasFormat();
 context.configure({ device, format: presentationFormat });
 
-// Initialize engine & visualizer
 const inference = new VitInference(device);
 const visualizer = new AttentionVisualizer(device, context, presentationFormat);
 visualizer.initialize();
 
-// Application state
+// State
 let labels: string[] = [];
 let modelReady = false;
 let currentAttnWeights: Float32Array | null = null;
 let currentMode: AttentionMode = 'rollout';
 let currentGrid: Float32Array | null = null;
+let currentLayerProfile: number[] = [];
+let lastBenchmarkSeries: CurveSeries[] = [];
+let lastPredictions: Array<{ label: string; probability: number; index: number }> = [];
 let interactionMode: 'upload' | 'mask' | 'patch' = 'upload';
-let selectedQueryToken = 0; // 0 = CLS, 1..196 = spatial patch
+let selectedQueryToken = 0;
 let cancelBenchmarkRequested = false;
+let diskBytes = 0;
+let fp32Bytes = 0;
 
 const sourceCanvas = document.createElement('canvas');
 sourceCanvas.width = C.imgSize;
@@ -178,25 +206,20 @@ let occlusionMasks: MaskBox[] = [];
 let baselineTop: { label: string; probability: number; index: number } | null = null;
 const latencySamples: number[] = [];
 
-// Load weights & labels
+// Load weights & labels (no redundant HEAD request)
 statusDiv.textContent = 'Loading quantized DeiT-Tiny weights (deit-tiny-int8.bin)…';
 renderEntropyGauge(entropyGauge, 0);
 
 try {
-  const weightUrl = '../../assets/models/deit-tiny-int8.bin';
   const [weights, loadedLabels] = await Promise.all([
-    loadWeights(weightUrl),
+    loadWeights('../../assets/models/deit-tiny-int8.bin'),
     loadImageNetLabels('../../assets/models/imagenet-labels.json'),
   ]);
   labels = loadedLabels;
-
-  const diskBytes = weights.diskBytes;
-  let fp32Bytes = 0;
-  for (const t of weights.tensors.values()) {
-    fp32Bytes += t.data.byteLength;
-  }
+  diskBytes = weights.diskBytes;
+  for (const t of weights.tensors.values()) fp32Bytes += t.data.byteLength;
   renderMemoryBars(memoryBars, diskBytes, fp32Bytes);
-  metricRatio.textContent = `${(fp32Bytes / diskBytes).toFixed(2)}× expansion`;
+  metricRatio.textContent = `${(fp32Bytes / Math.max(diskBytes, 1)).toFixed(2)}×`;
 
   await inference.initialize(weights);
   modelReady = true;
@@ -207,14 +230,12 @@ try {
   console.error(e);
 }
 
-// Busy-state visual helper
 function setBusyState(busy: boolean, label?: string) {
   dropZone.classList.toggle('inferring', busy);
   headerDot.classList.toggle('busy', busy);
   activePassBadge.textContent = label || (busy ? 'COMPUTING' : 'READY');
 }
 
-// Image preprocessing
 function storeSourceImage(img: HTMLImageElement | HTMLCanvasElement) {
   const scale = Math.max(C.imgSize / img.width, C.imgSize / img.height);
   const sw = img.width * scale;
@@ -239,10 +260,7 @@ function renderMaskOutlines() {
   }
 }
 
-function buildMaskedInput(): {
-  normalized: Float32Array;
-  rgba: Uint8ClampedArray;
-} {
+function buildMaskedInput(): { normalized: Float32Array; rgba: Uint8ClampedArray } {
   const tmpCanvas = document.createElement('canvas');
   tmpCanvas.width = C.imgSize;
   tmpCanvas.height = C.imgSize;
@@ -251,13 +269,10 @@ function buildMaskedInput(): {
 
   if (occlusionMasks.length > 0) {
     ctx.fillStyle = 'rgb(124, 116, 104)';
-    for (const box of occlusionMasks) {
-      ctx.fillRect(box.x, box.y, box.size, box.size);
-    }
+    for (const box of occlusionMasks) ctx.fillRect(box.x, box.y, box.size, box.size);
   }
 
-  const imageData = ctx.getImageData(0, 0, C.imgSize, C.imgSize);
-  const rgba = imageData.data;
+  const rgba = ctx.getImageData(0, 0, C.imgSize, C.imgSize).data;
   const mean = [0.485, 0.456, 0.406];
   const std = [0.229, 0.224, 0.225];
   const normalized = new Float32Array(C.imgSize * C.imgSize * C.channels);
@@ -277,7 +292,14 @@ function positionPatchBox(el: HTMLDivElement, row: number, col: number) {
   el.style.height = `${cellPct}%`;
 }
 
-// Update attention map & entropy gauge
+function jumpToLayer(layerIdx: number) {
+  const clamped = Math.max(0, Math.min(C.numLayers - 1, layerIdx));
+  layerSlider.value = String(clamped);
+  layerValue.textContent = String(clamped + 1);
+  syncSliderFill(layerSlider);
+  updateVisualization();
+}
+
 function updateVisualization() {
   if (!currentAttnWeights) return;
   const layer = parseInt(layerSlider.value, 10);
@@ -299,29 +321,39 @@ function updateVisualization() {
   }
   currentGrid = grid;
 
-  // Update selected patch reticle
+  // Update 12-layer entropy filmstrip from real GPU weights
+  currentLayerProfile = computeLayerEntropyProfile(
+    currentAttnWeights,
+    ATTN_CFG,
+    currentMode,
+    head,
+    selectedQueryToken
+  );
+  renderLayerEntropyStrip(layerFilmstrip, currentLayerProfile, layer, jumpToLayer);
+
   if (selectedQueryToken > 0 && currentMode !== 'rollout') {
     const pIdx = selectedQueryToken - 1;
     const pr = Math.floor(pIdx / GRID_SIZE);
     const pc = pIdx % GRID_SIZE;
     positionPatchBox(selectedHighlight, pr, pc);
     selectedHighlight.style.display = 'block';
-    patchStatusDiv.textContent = `Query token: patch (${pr}, ${pc}) [token #${selectedQueryToken}] → layer ${layer + 1} attention row.`;
+    patchStatusDiv.textContent = `Query token: patch (${pr}, ${pc}) [tok #${selectedQueryToken}] → layer ${layer + 1} attention.`;
   } else {
     selectedHighlight.style.display = 'none';
     patchStatusDiv.textContent =
       currentMode === 'rollout'
         ? 'Query token: CLS (residual rollout propagated across layers 1→L).'
-        : 'Query token: CLS (global). Toggle Patch Mode to click any 16×16 patch.';
+        : 'Query token: CLS (global). Press P for Patch Mode or M for Mask Mode.';
   }
 
-  // Update entropy gauge
   const entropy = computeAttentionEntropy(grid);
-  const focusLabel =
-    entropy < 0.65 ? 'Focused' : entropy < 0.85 ? 'Balanced' : 'Diffuse';
-  metricEntropyVal.textContent = `${entropy.toFixed(2)}`;
-  metricEntropyClass.textContent = `${focusLabel} distribution`;
+  const focusLabel = entropy < 0.65 ? 'Focused' : entropy < 0.85 ? 'Balanced' : 'Diffuse';
+  metricEntropyVal.textContent = entropy.toFixed(2);
+  metricEntropyClass.textContent = `${focusLabel}`;
   renderEntropyGauge(entropyGauge, entropy);
+
+  const modeTag = currentMode === 'head' ? `HEAD ${head + 1}` : currentMode.toUpperCase();
+  viewportHud.textContent = `L${layer + 1} · ${modeTag} · H ${entropy.toFixed(2)}`;
 
   visualizer.updateAttentionGrid(grid);
   visualizer.render();
@@ -329,21 +361,17 @@ function updateVisualization() {
 
 function softmaxProbAtIndex(logits: Float32Array, targetIdx: number): number {
   let maxLogit = -Infinity;
-  for (let i = 0; i < logits.length; i++) {
-    if (logits[i] > maxLogit) maxLogit = logits[i];
-  }
+  for (let i = 0; i < logits.length; i++) if (logits[i] > maxLogit) maxLogit = logits[i];
   let sum = 0;
-  for (let i = 0; i < logits.length; i++) {
-    sum += Math.exp(logits[i] - maxLogit);
-  }
+  for (let i = 0; i < logits.length; i++) sum += Math.exp(logits[i] - maxLogit);
   return Math.exp(logits[targetIdx] - maxLogit) / sum;
 }
 
-// Render Top-5 predictions & causal ablation readout
 function renderPredictions(
   predictions: Array<{ label: string; probability: number; index: number }>,
   logits: Float32Array
 ) {
+  lastPredictions = predictions;
   resultsDiv.replaceChildren();
   predictions.forEach((p, rank) => {
     const pct = p.probability * 100;
@@ -382,7 +410,7 @@ function renderPredictions(
     ablationCard.classList.remove('drop-warning');
     ablationBadge.textContent = 'Baseline';
     ablationDiv.textContent =
-      'No patches occluded. Click "Occlude Peak" or enable Mask Mode to measure causal Top-1 confidence drop.';
+      'No patches occluded. Click "Occlude" or enable Mask Mode to measure causal Top-1 confidence drop.';
   } else {
     const baseProbNow = softmaxProbAtIndex(logits, baselineTop.index);
     const deltaPts = (baseProbNow - baselineTop.probability) * 100;
@@ -399,7 +427,6 @@ function renderPredictions(
   }
 }
 
-// Run forward pass
 let isRunning = false;
 async function runInferenceOnCurrentSource(isBaseline: boolean) {
   if (isRunning || !modelReady || !hasSourceImage) return;
@@ -422,9 +449,7 @@ async function runInferenceOnCurrentSource(isBaseline: boolean) {
     renderLatencySparkline(latencySparkline, latencySamples);
 
     const predictions = topK(logits, labels, 5);
-    if (isBaseline) {
-      baselineTop = predictions[0] ?? null;
-    }
+    if (isBaseline) baselineTop = predictions[0] ?? null;
     renderPredictions(predictions, logits);
     updateVisualization();
 
@@ -442,7 +467,6 @@ async function classifyNewImage(img: HTMLImageElement | HTMLCanvasElement) {
   await runInferenceOnCurrentSource(true);
 }
 
-// Segmented attribution mode switcher
 const MODE_INDEX: Record<AttentionMode, number> = { head: 0, mean: 1, rollout: 2 };
 function setMode(mode: AttentionMode) {
   currentMode = mode;
@@ -464,7 +488,6 @@ modeButtons.addEventListener('click', (e) => {
   if (mode) setMode(mode);
 });
 
-// Sliders
 layerSlider.addEventListener('input', () => {
   syncSliderFill(layerSlider);
   layerValue.textContent = String(parseInt(layerSlider.value, 10) + 1);
@@ -485,7 +508,6 @@ alphaSlider.addEventListener('input', () => {
   if (currentAttnWeights) visualizer.render();
 });
 
-// Interaction mode toggles
 function setInteractionMode(mode: 'upload' | 'mask' | 'patch') {
   interactionMode = mode;
   patchInspectBtn.classList.toggle('active-purple', mode === 'patch');
@@ -528,7 +550,6 @@ resetBtn.addEventListener('click', async () => {
   await runInferenceOnCurrentSource(true);
 });
 
-// Canvas hover reticle & coordinates
 canvas.addEventListener('pointermove', (e) => {
   if (interactionMode === 'upload') return;
   const rect = canvas.getBoundingClientRect();
@@ -543,12 +564,9 @@ canvas.addEventListener('pointermove', (e) => {
 
 canvas.addEventListener('pointerleave', () => {
   hoverHighlight.style.opacity = '0';
-  if (interactionMode === 'upload') {
-    coordReadout.textContent = '224×224 · 14×14 grid';
-  }
+  if (interactionMode === 'upload') coordReadout.textContent = '224×224 · 14×14 grid';
 });
 
-// Faithfulness Benchmark (live GPU passes + cancellation)
 function buildNormalizedFromPatches(maskedPatchIndices: number[]): Float32Array {
   const tmpCanvas = document.createElement('canvas');
   tmpCanvas.width = C.imgSize;
@@ -570,9 +588,7 @@ function buildNormalizedFromPatches(maskedPatchIndices: number[]): Float32Array 
   const std = [0.229, 0.224, 0.225];
   const normalized = new Float32Array(C.imgSize * C.imgSize * C.channels);
   for (let i = 0; i < C.imgSize * C.imgSize; i++) {
-    for (let c = 0; c < 3; c++) {
-      normalized[i * 3 + c] = (rgba[i * 4 + c] / 255.0 - mean[c]) / std[c];
-    }
+    for (let c = 0; c < 3; c++) normalized[i * 3 + c] = (rgba[i * 4 + c] / 255.0 - mean[c]) / std[c];
   }
   return normalized;
 }
@@ -581,7 +597,7 @@ cancelBenchBtn.addEventListener('click', () => {
   cancelBenchmarkRequested = true;
 });
 
-runFaithfulnessBtn.addEventListener('click', async () => {
+async function runFaithfulnessBenchmark() {
   if (isRunning || !modelReady || !hasSourceImage || !currentAttnWeights || !baselineTop) return;
   isRunning = true;
   cancelBenchmarkRequested = false;
@@ -615,7 +631,7 @@ runFaithfulnessBtn.addEventListener('click', async () => {
       },
       {
         name: 'Random',
-        color: '#8998AA',
+        color: '#8C9AAB',
         order: seededShuffle(C.numPatches, 1337),
       },
     ];
@@ -649,6 +665,7 @@ runFaithfulnessBtn.addEventListener('click', async () => {
       }
     }
 
+    lastBenchmarkSeries = series;
     if (cancelBenchmarkRequested) {
       statusDiv.textContent = `Benchmark canceled (${series.length}/${methods.length} methods completed).`;
     } else if (series.length > 0) {
@@ -662,9 +679,38 @@ runFaithfulnessBtn.addEventListener('click', async () => {
     benchProgressTrack.classList.remove('active');
     setBusyState(false, 'READY');
   }
-});
+}
 
-// Upload & Drag-and-drop
+runFaithfulnessBtn.addEventListener('click', runFaithfulnessBenchmark);
+
+// Export real session telemetry JSON
+function exportTelemetryJSON() {
+  const payload = {
+    timestamp: new Date().toISOString(),
+    adapter: adapterLabel,
+    model: 'DeiT-Tiny (deit-tiny-int8.bin)',
+    memoryBytes: { diskInt8: diskBytes, gpuFp32: fp32Bytes },
+    latencyStatsMs: summarizeLatencies(latencySamples),
+    activeMode: currentMode,
+    activeLayer: parseInt(layerSlider.value, 10) + 1,
+    layerEntropyProfile: currentLayerProfile,
+    topPredictions: lastPredictions,
+    faithfulnessAUC: lastBenchmarkSeries.map((s) => ({
+      method: s.name,
+      auc: Number(s.auc.toFixed(4)),
+      probs: s.probs.map((p) => Number(p.toFixed(4))),
+    })),
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'vit-attention-telemetry.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  statusDiv.textContent = 'Exported vit-attention-telemetry.json';
+}
+
+// File upload & Drag-drop
 function handleFile(file: File) {
   if (!file.type.startsWith('image/')) return;
   const img = new Image();
@@ -701,11 +747,8 @@ canvas.addEventListener('click', async (e) => {
     const col = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(px / C.patchSize)));
     const row = Math.max(0, Math.min(GRID_SIZE - 1, Math.floor(py / C.patchSize)));
     selectedQueryToken = 1 + row * GRID_SIZE + col;
-    if (currentMode === 'rollout') {
-      setMode('mean');
-    } else {
-      updateVisualization();
-    }
+    if (currentMode === 'rollout') setMode('mean');
+    else updateVisualization();
     return;
   }
 
@@ -720,24 +763,18 @@ dropZone.addEventListener('dragover', (e) => {
   e.preventDefault();
   dropZone.classList.add('dragover');
 });
-
-dropZone.addEventListener('dragleave', () => {
-  dropZone.classList.remove('dragover');
-});
-
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
 dropZone.addEventListener('drop', (e) => {
   e.preventDefault();
   dropZone.classList.remove('dragover');
   if (e.dataTransfer?.files.length) handleFile(e.dataTransfer.files[0]);
 });
 
-// Sample image cards
 async function loadSampleImage(filename: string) {
   statusDiv.textContent = `Loading ${filename}…`;
   sampleImagesDiv.querySelectorAll('button').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-img') === filename);
   });
-
   try {
     const response = await fetch(`../../assets/img/vit-samples/${filename}`);
     if (!response.ok) throw new Error(`${response.status}`);
@@ -760,7 +797,45 @@ sampleImagesDiv.addEventListener('click', (e) => {
   if (imgFile) loadSampleImage(imgFile);
 });
 
-// Boot default mode + initial sample
+// Command Palette setup (Ctrl+K / Cmd+K)
+const paletteCommands: PaletteCommand[] = [
+  { id: 'mode-head', label: 'Switch to Single Head mode', group: 'Mode', shortcut: '1', run: () => setMode('head') },
+  { id: 'mode-mean', label: 'Switch to Head Mean mode', group: 'Mode', shortcut: '2', run: () => setMode('mean') },
+  { id: 'mode-rollout', label: 'Switch to Attention Rollout mode', group: 'Mode', shortcut: '3', run: () => setMode('rollout') },
+  { id: 'act-patch', label: 'Toggle Patch Inspection Mode', group: 'Tool', shortcut: 'P', run: () => patchInspectBtn.click() },
+  { id: 'act-mask', label: 'Toggle Mask Occlusion Mode', group: 'Tool', shortcut: 'M', run: () => occludeToggleBtn.click() },
+  { id: 'act-occlude', label: 'Occlude Peak Attention Patch', group: 'Action', run: () => occludePeakBtn.click() },
+  { id: 'act-bench', label: 'Run Faithfulness Benchmark (Deletion AUC)', group: 'Action', run: () => runFaithfulnessBenchmark() },
+  { id: 'act-export', label: 'Export Telemetry & AUC as JSON', group: 'Action', run: exportTelemetryJSON },
+  { id: 'act-reset', label: 'Reset Masks & Query Token', group: 'Action', shortcut: 'R', run: () => resetBtn.click() },
+  { id: 'img-dog', label: 'Load Sample: Dog (Golden Retriever)', group: 'Sample', run: () => loadSampleImage('golden-retriever.jpg') },
+  { id: 'img-cat', label: 'Load Sample: Cat (Tabby)', group: 'Sample', run: () => loadSampleImage('tabby-cat.jpg') },
+  { id: 'img-parrot', label: 'Load Sample: Parrot (Macaw)', group: 'Sample', run: () => loadSampleImage('macaw.jpg') },
+  { id: 'img-flower', label: 'Load Sample: Flower (Sunflower)', group: 'Sample', run: () => loadSampleImage('sunflower.jpg') },
+  ...Array.from({ length: C.numLayers }, (_, i) => ({
+    id: `layer-${i}`,
+    label: `Jump to Layer ${i + 1}`,
+    group: 'Layer',
+    run: () => jumpToLayer(i),
+  })),
+];
+const palette = new CommandPalette(paletteCommands);
+cmdTriggerBtn.addEventListener('click', () => palette.open());
+
+// Single-key shortcuts (ignored when typing in input)
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === '1') setMode('head');
+  else if (k === '2') setMode('mean');
+  else if (k === '3') setMode('rollout');
+  else if (k === 'p') patchInspectBtn.click();
+  else if (k === 'm') occludeToggleBtn.click();
+  else if (k === 'r') resetBtn.click();
+});
+
+// Boot
 setMode('rollout');
 if (modelReady) {
   loadSampleImage('golden-retriever.jpg');

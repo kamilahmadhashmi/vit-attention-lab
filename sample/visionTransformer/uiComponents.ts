@@ -372,6 +372,48 @@ export function renderDeletionChart(
 }
 
 /**
+ * Render clickable 12-layer Entropy Filmstrip (L1..L12) from live GPU attention weights.
+ * Clicking any bar jumps directly to that transformer layer.
+ */
+export function renderLayerEntropyStrip(
+  container: HTMLElement,
+  profile: number[],
+  activeLayer: number,
+  onSelectLayer: (layerIdx: number) => void
+) {
+  container.replaceChildren();
+  profile.forEach((entropy, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = idx === activeLayer ? 'film-bar active' : 'film-bar';
+    btn.title = `Layer ${idx + 1} · Entropy ${entropy.toFixed(2)}`;
+    btn.setAttribute('aria-label', `Jump to layer ${idx + 1}, entropy ${entropy.toFixed(2)}`);
+
+    const col = document.createElement('div');
+    col.className = 'film-col';
+    const fill = document.createElement('div');
+    fill.className = 'film-fill';
+    const hPct = Math.max(12, Math.min(100, entropy * 100));
+    fill.style.height = `${hPct.toFixed(1)}%`;
+    fill.style.background =
+      entropy < 0.65
+        ? '#34D399'
+        : entropy < 0.85
+        ? '#38BDF8'
+        : '#A78BFA';
+    col.appendChild(fill);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'film-lbl';
+    lbl.textContent = `${idx + 1}`;
+
+    btn.append(col, lbl);
+    btn.addEventListener('click', () => onSelectLayer(idx));
+    container.appendChild(btn);
+  });
+}
+
+/**
  * Smoothly animate a numeric text element honoring prefers-reduced-motion.
  */
 export function animatePercentTransition(

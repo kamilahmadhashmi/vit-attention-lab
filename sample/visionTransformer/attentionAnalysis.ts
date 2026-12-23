@@ -293,6 +293,39 @@ export function seededShuffle(length: number, seed = 1337): number[] {
 }
 
 /**
+ * Compute normalized Shannon entropy across ALL layers for the active mode
+ * (`head`, `mean`, or `rollout`), returning an array of length `cfg.numLayers`.
+ * Used to drive the live clickable Layer Entropy Filmstrip (L1..L12).
+ */
+export function computeLayerEntropyProfile(
+  attnWeights: Float32Array,
+  cfg: AttentionConfig,
+  mode: AttentionMode,
+  head = 0,
+  queryToken = 0
+): number[] {
+  const profile: number[] = [];
+  for (let l = 0; l < cfg.numLayers; l++) {
+    let grid: Float32Array;
+    if (mode === 'head') {
+      grid =
+        queryToken === 0
+          ? extractSingleHeadCLS(attnWeights, cfg, l, head)
+          : extractTokenAttention(attnWeights, cfg, l, head, queryToken);
+    } else if (mode === 'mean') {
+      grid =
+        queryToken === 0
+          ? computeHeadMeanCLS(attnWeights, cfg, l)
+          : computeTokenHeadMean(attnWeights, cfg, l, queryToken);
+    } else {
+      grid = computeAttentionRollout(attnWeights, cfg, l, 0.5);
+    }
+    profile.push(computeAttentionEntropy(grid));
+  }
+  return profile;
+}
+
+/**
  * Compute a quick running summary for latency telemetry.
  */
 export function summarizeLatencies(samples: number[]): {

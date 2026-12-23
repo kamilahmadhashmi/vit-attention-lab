@@ -8,6 +8,7 @@ import {
   computeTokenHeadMean,
   computeAttentionRollout,
   computeAttentionEntropy,
+  computeLayerEntropyProfile,
   findTopAttentionPatch,
   rankPatchesDescending,
   computeDeletionAUC,
@@ -192,4 +193,23 @@ test('seededShuffle is deterministic and preserves all indices', () => {
   const b = seededShuffle(20, 42);
   assert.deepEqual(a, b);
   assert.deepEqual([...a].sort((x, y) => x - y), Array.from({ length: 20 }, (_, i) => i));
+});
+
+test('computeLayerEntropyProfile returns one valid normalized entropy per layer', () => {
+  const cfg = { numLayers: 3, numHeads: 2, numTokens: 5, gridSize: 2 };
+  const N = cfg.numTokens;
+  const attn = new Float32Array(cfg.numLayers * cfg.numHeads * N * N);
+  // Layer 0: sharp focus on patch 1; Layer 1: uniform; Layer 2: sharp focus on patch 3
+  for (let h = 0; h < cfg.numHeads; h++) {
+    attn[(0 * cfg.numHeads + h) * N * N + 1] = 1.0;
+    for (let j = 1; j < N; j++) {
+      attn[(1 * cfg.numHeads + h) * N * N + j] = 0.25;
+    }
+    attn[(2 * cfg.numHeads + h) * N * N + 3] = 1.0;
+  }
+  const prof = computeLayerEntropyProfile(attn, cfg, 'mean');
+  assert.equal(prof.length, 3);
+  assert.ok(Math.abs(prof[0] - 0) < 1e-6);
+  assert.ok(Math.abs(prof[1] - 1) < 1e-6);
+  assert.ok(Math.abs(prof[2] - 0) < 1e-6);
 });
