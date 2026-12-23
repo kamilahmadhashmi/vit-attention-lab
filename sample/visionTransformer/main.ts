@@ -593,22 +593,22 @@ async function runFaithfulnessBenchmark() {
     const methods: Array<{ name: string; color: string; order: number[] }> = [
       {
         name: 'Single Head',
-        color: '#A78BFA',
+        color: '#65598D',
         order: rankPatchesDescending(extractSingleHeadCLS(currentAttnWeights, ATTN_CFG, layer, head)),
       },
       {
         name: 'Head Mean',
-        color: '#38BDF8',
+        color: '#1E7667',
         order: rankPatchesDescending(computeHeadMeanCLS(currentAttnWeights, ATTN_CFG, layer)),
       },
       {
         name: 'Rollout',
-        color: '#34D399',
+        color: '#438570',
         order: rankPatchesDescending(computeAttentionRollout(currentAttnWeights, ATTN_CFG, layer, 0.5)),
       },
       {
         name: 'Random',
-        color: '#8C9AAB',
+        color: '#858B83',
         order: seededShuffle(C.numPatches, 1337),
       },
     ];

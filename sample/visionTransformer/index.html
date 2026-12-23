@@ -2,8 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
-    <title>ViT Attention Lab</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f3f2ed">
+    <meta name="description" content="Explore DeiT-Tiny predictions and attention maps with local WebGPU inference.">
+    <title>Attention Lab — WebGPU Vision Transformer</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -15,13 +17,13 @@
       <header class="topbar">
         <div class="brand">
           <span class="status-dot" id="headerDot" aria-hidden="true"></span>
-          <h1 class="brand-title" id="brandTitle">ViT Attention Lab</h1>
-          <span class="spec-inline">DeiT-Tiny · 12L · 3H</span>
+          <h1 class="brand-title" id="brandTitle">Attention Lab</h1>
+          <span class="spec-inline">VISION TRANSFORMER <span class="spec-divider">/</span> DEIT-TINY</span>
         </div>
         <div class="topbar-right">
           <span class="mono-state" id="activePassBadge">boot</span>
           <button type="button" class="cmd-trigger" id="cmdTriggerBtn" aria-label="Open command palette">
-            <kbd class="kbd">⌘K</kbd>
+            <kbd class="kbd"><span class="shortcut-mac">⌘</span><span class="shortcut-other">Ctrl&nbsp;+&nbsp;</span>K</kbd>
           </button>
         </div>
       </header>
@@ -35,7 +37,7 @@
           </div>
 
           <div class="viewport-frame" id="dropZone">
-            <canvas id="canvas"></canvas>
+            <canvas id="canvas" role="img" aria-label="Input image with model attention overlay"></canvas>
             <div class="grid-overlay" aria-hidden="true"></div>
             <div class="mask-boxes-layer" id="maskLayer" aria-hidden="true"></div>
             <div class="patch-highlight" id="hoverHighlight" aria-hidden="true"></div>
@@ -90,7 +92,7 @@
             <div class="split-band">
               <div>
                 <div class="row-head">
-                  <span class="label">Mode</span>
+            <span class="label">Attribution</span>
                 </div>
                 <div class="segmented" id="modeButtons" role="tablist" aria-label="Attribution mode">
                   <div class="seg-indicator" id="segIndicator" aria-hidden="true"></div>

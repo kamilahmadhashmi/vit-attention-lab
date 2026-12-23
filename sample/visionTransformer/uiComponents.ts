@@ -41,7 +41,7 @@ export function renderLatencySparkline(svg: SVGSVGElement, samples: number[]) {
         cx: pts[0].x.toFixed(1),
         cy: pts[0].y.toFixed(1),
         r: 3,
-        fill: '#38BDF8',
+        fill: '#1E7667',
       })
     );
     return;
@@ -56,14 +56,14 @@ export function renderLatencySparkline(svg: SVGSVGElement, samples: number[]) {
   svg.appendChild(
     svgEl('path', {
       d: areaPath,
-      fill: 'rgba(56, 189, 248, 0.14)',
+      fill: 'rgba(30, 118, 103, 0.14)',
     })
   );
   svg.appendChild(
     svgEl('path', {
       d: linePath,
       fill: 'none',
-      stroke: '#38BDF8',
+      stroke: '#1E7667',
       'stroke-width': 1.6,
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
@@ -76,8 +76,8 @@ export function renderLatencySparkline(svg: SVGSVGElement, samples: number[]) {
       cx: last.x.toFixed(1),
       cy: last.y.toFixed(1),
       r: 2.5,
-      fill: '#EAF2FA',
-      stroke: '#38BDF8',
+      fill: '#202722',
+      stroke: '#1E7667',
       'stroke-width': 1.2,
     })
   );
@@ -94,7 +94,7 @@ export function renderEntropyGauge(svg: SVGSVGElement, entropy: number) {
   const r = 17;
   const circ = 2 * Math.PI * r;
   const clamped = Math.max(0, Math.min(1, entropy));
-  const color = clamped < 0.65 ? '#34D399' : clamped < 0.85 ? '#38BDF8' : '#A78BFA';
+  const color = clamped < 0.65 ? '#438570' : clamped < 0.85 ? '#1E7667' : '#65598D';
 
   svg.appendChild(
     svgEl('circle', {
@@ -102,7 +102,7 @@ export function renderEntropyGauge(svg: SVGSVGElement, entropy: number) {
       cy,
       r,
       fill: 'none',
-      stroke: 'rgba(148, 163, 184, 0.15)',
+      stroke: 'rgba(32, 39, 34, 0.15)',
       'stroke-width': 4,
     })
   );
@@ -126,7 +126,7 @@ export function renderEntropyGauge(svg: SVGSVGElement, entropy: number) {
     x: cx,
     y: cy + 3.5,
     'text-anchor': 'middle',
-    fill: '#EAF2FA',
+    fill: '#202722',
     'font-family': 'IBM Plex Mono, monospace',
     'font-size': '9.5',
     'font-weight': '500',
@@ -222,7 +222,7 @@ export function renderDeletionChart(
         y1: y,
         x2: padL + plotW,
         y2: y,
-        stroke: 'rgba(148, 163, 184, 0.12)',
+        stroke: 'rgba(32, 39, 34, 0.14)',
         'stroke-width': 1,
         'stroke-dasharray': frac === 0 || frac === 1 ? 'none' : '3 3',
       })
@@ -230,7 +230,7 @@ export function renderDeletionChart(
     const label = svgEl('text', {
       x: padL - 6,
       y: y + 3,
-      fill: '#5D6C7E',
+      fill: '#69736a',
       'font-family': 'IBM Plex Mono, monospace',
       'font-size': 9.5,
       'text-anchor': 'end',
@@ -245,7 +245,7 @@ export function renderDeletionChart(
     const label = svgEl('text', {
       x,
       y: H - 8,
-      fill: '#8998AA',
+      fill: '#69736a',
       'font-family': 'IBM Plex Mono, monospace',
       'font-size': 9.5,
       'text-anchor': 'middle',
@@ -282,7 +282,7 @@ export function renderDeletionChart(
           cx: pt.x.toFixed(1),
           cy: pt.y.toFixed(1),
           r: 3.1,
-          fill: '#080B10',
+          fill: '#f8f7f3',
           stroke: s.color,
           'stroke-width': 1.8,
         })
@@ -296,7 +296,7 @@ export function renderDeletionChart(
     y1: padT,
     x2: padL,
     y2: padT + plotH,
-    stroke: 'rgba(234, 242, 250, 0.3)',
+    stroke: 'rgba(32, 39, 34, 0.48)',
     'stroke-width': 1,
     'stroke-dasharray': '3 3',
     opacity: 0,
@@ -334,7 +334,7 @@ export function renderDeletionChart(
 
     tooltip.replaceChildren();
     const title = document.createElement('div');
-    title.style.color = '#8998AA';
+    title.style.color = '#b8c3bb';
     title.style.marginBottom = '3px';
     title.textContent = `${Math.round(fractions[bestIdx] * 100)}% masked`;
     tooltip.appendChild(title);
@@ -397,10 +397,10 @@ export function renderLayerEntropyStrip(
     fill.style.height = `${hPct.toFixed(1)}%`;
     fill.style.background =
       entropy < 0.65
-        ? '#34D399'
+        ? '#438570'
         : entropy < 0.85
-        ? '#38BDF8'
-        : '#A78BFA';
+        ? '#1E7667'
+        : '#65598D';
     col.appendChild(fill);
 
     const lbl = document.createElement('span');
